@@ -26,8 +26,12 @@ tests/*
 !tests/test_api_provider_contracts.py
 !tests/test_discord_api_worker.py
 !tests/test_memory_budgeting.py
+!tests/test_history_compression.py
 !tests/test_log_export.py
 todo/
+benchmarks/
+tests/
+
 
 # python cache folders
 __pycache__/
@@ -47,3 +51,26 @@ notes.md
 /agent/prompts/grossBOT/
 /agent/prompts/tars/
 /agent/prompts/CASFY/
+
+# Keep sensitive-span regression coverage reviewable.
+!tests/
+!tests/test_chronpression.py
+!tests/test_log_database.py
+!tests/test_log_store.py
+!tests/test_tui_user_names.py
+!tests/test_theme_extraction.py
+!tests/test_spike_dm_surface.py
+!tests/test_tui_full_logs.py
+tests/test_api_context_contract.py
+tests/test_chronpression.py
+tests/test_history_compression.py
+tests/test_api_context_contract.py
+tests/test_api_provider_contracts.py
+tests/test_log_database.py
+tests/test_log_store.py
+tests/test_spike_dm_surface.py
+tests/test_theme_extraction.py
+tests/test_tui_full_logs.py
+tests/test_tui_user_names.py
+tests/test_api_context_contract.py
+tests/test_api_provider_contracts.py

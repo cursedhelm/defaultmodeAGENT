@@ -21,6 +21,7 @@ class NormalizedAttachment:
     content_type: str   # e.g. "image/png", "text/plain", ""
     size: int           # bytes
     _fetch: Callable    # async () -> bytes
+    source_url: str | None = None
 
     async def read(self) -> bytes:
         return await self._fetch()

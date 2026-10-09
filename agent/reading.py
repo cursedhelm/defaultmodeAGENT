@@ -195,7 +195,7 @@ class ReadingProcessor:
             candidate_books="\n".join(rendered), timestamp=self._natural_now(),
         )
         system = self.system_prompts["bookshelf_selection"].format(
-            amygdala_response=self.runtime.amygdala_response, themes=self._themes(),
+            amygdala_response=self.runtime.amygdala_response, themes=await asyncio.to_thread(self._themes),
         )
         try:
             await self.runtime.call_api(
@@ -249,7 +249,7 @@ class ReadingProcessor:
             prior_reading_context=prior_context, timestamp=self._natural_now(),
         )
         system = self.system_prompts["reading_reflection"].format(
-            amygdala_response=self.runtime.amygdala_response, themes=self._themes(),
+            amygdala_response=self.runtime.amygdala_response, themes=await asyncio.to_thread(self._themes),
         )
         response = await self.runtime.call_api(
             user_content=prompt, system_prompt=system,

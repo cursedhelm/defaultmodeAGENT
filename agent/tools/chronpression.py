@@ -5,6 +5,10 @@ import re
 import os
 import argparse
 import math
+try:
+    from .chron_spans import mask_spans, restore_spans
+except ImportError:  # Standalone CLI invocation.
+    from chron_spans import mask_spans, restore_spans
 
 COMMON_WORDS = {
     "the": 0.0616, "of": 0.0292, "and": 0.0284, "to": 0.0275, "a": 0.0235,
@@ -257,7 +261,7 @@ def compute_word_weight(word, idx, words, base_salience, compression_for_scoring
     return w
 
 def extract_spanning_path(words, keep_ratio, node_salience, node_edge_sum, protected_bigrams,
-                          compression_for_scoring, compression_for_pidgin):
+                          compression_for_scoring, compression_for_pidgin, protected=()):
     if len(words) <= 2:
         return set(range(len(words)))
     pf_pidgin = pidgin_factor(compression_for_pidgin)
@@ -270,6 +274,7 @@ def extract_spanning_path(words, keep_ratio, node_salience, node_edge_sum, prote
     ranked = sorted(range(len(words)), key=lambda i: word_weights[i], reverse=True)
     num_keep = max(1, int(len(words) * keep_ratio))
     kept = set(ranked[:num_keep])
+    kept.update(i for i, word in enumerate(words) if word in protected)
     if pf_pidgin < 0.5:
         kept.add(0)
     if pf_pidgin < 0.7:
@@ -316,7 +321,7 @@ def rebuild_text(tokens):
     return ''.join(out).strip()
 
 def compress_sentence(sentence, node_salience, node_edge_sum, keep_ratio, protected_bigrams,
-                      compression_for_scoring, compression_for_pidgin):
+                      compression_for_scoring, compression_for_pidgin, protected=()):
     tokens = tokenize_text(sentence)
     word_indices, words = [], []
     for i, t in enumerate(tokens):
@@ -328,14 +333,14 @@ def compress_sentence(sentence, node_salience, node_edge_sum, keep_ratio, protec
 
     if len(words) <= 2:
         if pf_pidgin > 0.5 and len(words) == 2:
-            content = [w for w in words if (w.lower() not in FUNCTION_WORDS) or (w.lower() in NEGATIONS)]
+            content = [w for w in words if w in protected or (w.lower() not in FUNCTION_WORDS) or (w.lower() in NEGATIONS)]
             if content:
                 return ' '.join(content)
         return sentence.strip()
 
     kept_positions = extract_spanning_path(
         words, keep_ratio, node_salience, node_edge_sum, protected_bigrams,
-        compression_for_scoring, compression_for_pidgin
+        compression_for_scoring, compression_for_pidgin, protected
     )
 
     filtered = tokens[:]
@@ -353,12 +358,12 @@ def compress_sentence(sentence, node_salience, node_edge_sum, keep_ratio, protec
     ]
 
     # RESTORED: global pidgin can delete a whole thin sentence (this is the old last-10% knife)
-    if len(content_words) < 2 and pf_pidgin > 0.5:
+    if len(content_words) < 2 and pf_pidgin > 0.5 and not any(w in protected for w in words):
         return ""
 
     return result
 
-def terminal_pidgin_pass(text, compression):
+def terminal_pidgin_pass(text, compression, protected=()):
     pf = pidgin_factor(compression)
     if pf < 0.6:
         return text
@@ -388,7 +393,7 @@ def terminal_pidgin_pass(text, compression):
 
         wl = t.lower()
 
-        if is_anchor(t) or wl in NEGATIONS:
+        if t in protected or is_anchor(t) or wl in NEGATIONS:
             out.append(t)
             run_has_anchor = True
             run_content += 1
@@ -411,7 +416,7 @@ def terminal_pidgin_pass(text, compression):
 
     return rebuild_text(out).strip()
 
-def fuzzy_post_compress(text, fuzzy_strength, compression):
+def fuzzy_post_compress(text, fuzzy_strength, compression, protected=()):
     if fuzzy_strength <= 0:
         return text
     tokens = tokenize_text(text)
@@ -430,7 +435,7 @@ def fuzzy_post_compress(text, fuzzy_strength, compression):
 
     for idx, w in enumerate(words):
         wl = w.lower()
-        if wl in NEGATIONS or wl in FUNCTION_WORDS:
+        if w in protected or wl in NEGATIONS or wl in FUNCTION_WORDS:
             continue
         if is_anchor(w) and pf < 0.5:
             continue
@@ -531,13 +536,23 @@ def clean_output(text):
                 cleaned.append(' '.join(ws))
     return '. '.join(cleaned)
 
-def chronomic_filter(text, compression=0.5, fuzzy_strength=1.0, horizon=6):
+def chronomic_filter(text, compression=0.5, fuzzy_strength=1.0, horizon=6, *, protected_labels=()):
+    """Lossy pidgin with exact sensitive spans; strength is not a token cap."""
+    if not 0 <= compression <= 1 or not math.isfinite(fuzzy_strength) or fuzzy_strength < 0:
+        raise ValueError("Compression must be in [0, 1] and fuzzy strength nonnegative")
+    if not isinstance(horizon, int) or horizon < 1:
+        raise ValueError("Horizon must be a positive integer")
+    if compression == 0:
+        return text
+    text, spans = mask_spans(text, protected_labels)
+    protected = frozenset(spans)
+    protected_lower = {p.lower() for p in protected}
     text = clean_input(text)
     tokens = collapse_ngrams(tokenize_text(text))
     text = "".join(tokens)
 
     all_words = [t.lower() for t in tokenize_text(text) if is_word(t)]
-    content_words = [w for w in all_words if w not in FUNCTION_WORDS]
+    content_words = [w for w in all_words if w not in FUNCTION_WORDS and w not in protected_lower]
 
     edges = build_edge_graph(content_words, horizon=horizon)
     protected_bigrams = get_protected_bigrams(edges, threshold=1.5, compression=compression)
@@ -547,7 +562,7 @@ def chronomic_filter(text, compression=0.5, fuzzy_strength=1.0, horizon=6):
 
     sentences = extract_sentences(text)
     if not sentences:
-        return text
+        return restore_spans(text, spans)
 
     word_counts = [len([t for t in tokenize_text(s) if is_word(t)]) for s in sentences]
     avg_len = sum(word_counts) / len(word_counts) if word_counts else 1.0
@@ -561,20 +576,69 @@ def chronomic_filter(text, compression=0.5, fuzzy_strength=1.0, horizon=6):
         c = compress_sentence(
             s, node_salience, node_edge_sum, keep_ratio, protected_bigrams,
             compression_for_scoring=local_compression,
-            compression_for_pidgin=compression
+            compression_for_pidgin=compression, protected=protected
         )
         if c:
             compressed.append(c)
 
     out = " ".join(compressed)
-    out = terminal_pidgin_pass(out, compression)
+    out = terminal_pidgin_pass(out, compression, protected)
     out = remove_consecutive_duplicates(out)
     out = window_dedupe(out, WINDOW)
-    out = fuzzy_post_compress(out, fuzzy_strength, compression)
-    out = terminal_pidgin_pass(out, compression)
+    out = fuzzy_post_compress(out, fuzzy_strength, compression, protected)
+    out = terminal_pidgin_pass(out, compression, protected)
     out = clean_punctuation(out)
     out = clean_output(out)
-    return out
+    return restore_spans(out, spans)
+
+
+def fit_compressed_units(text, budget, *, protected_labels=()):
+    """Hybrid rarity fitting, in source order, without cutting sensitive spans.
+
+    Selected units retain their exact spans; inclusion cannot be guaranteed when
+    protected content alone exceeds the budget. No slicing of code or URLs.
+    """
+    try:
+        from tokenizer import count_tokens
+    except ImportError:
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tokenizer import count_tokens
+    if budget < 1:
+        raise ValueError("Token budget must be positive")
+    if count_tokens(text) <= budget:
+        return text
+    masked, spans = mask_spans(text, protected_labels)
+    parts = re.split(r"(?<=[.!?])\s+|\n\n+", masked)
+    words = [[w.lower() for w in re.findall(r"[A-Za-z]+", restore_spans(part, spans))
+              if w.lower() not in FUNCTION_WORDS] for part in parts]
+    frequency = defaultdict(int)
+    for sentence in words:
+        for word in set(sentence):
+            frequency[word] += 1
+    scores = [sum(math.log((len(parts) + 1) / (frequency[w] + 1)) for w in sentence)
+              / math.sqrt(max(1, len(sentence))) for sentence in words]
+    # Keep code and participant labels first when they fit. Qualifiers and
+    # quantities are atomic too, but do not make every unit mandatory.
+    identities = {marker for marker, value in spans.items()
+                  if value.startswith(('`', '@', '#', '<@', '<#'))}
+    ranked = sorted(range(len(parts)), key=lambda i: (
+        bool(identities.intersection(re.findall(r"\bZXQPROTECTED[A-Z]+\b", parts[i]))), scores[i]), reverse=True)
+    selected = []
+    used = 0
+    for index in ranked:
+        value = restore_spans(parts[index], spans).strip()
+        cost = count_tokens(value) + 1  # Separator reserve.
+        if value and used + cost <= budget:
+            used += cost
+            selected.append((index, value))
+    result = "\n".join(value for _, value in sorted(selected))
+    # Verify joined encoding, not just the sum of separate encodings.
+    while selected and count_tokens(result) > budget:
+        selected.pop()
+        result = "\n".join(value for _, value in sorted(selected))
+    return result
 
 def stats(original, compressed):
     orig_words = len([t for t in tokenize_text(original) if is_word(t)])

@@ -57,3 +57,40 @@ def read_recent_jsonl(path: str | Path, max_bytes: int) -> RecentLogExport:
         source_bytes=source_bytes,
         truncated=start > 0,
     )
+
+
+def export_sql_logs(path, bot_id, max_bytes, source='all'):
+    """Generate an attachment from a bounded SQL query, never a persistent file."""
+    from log_store import query_records
+    if max_bytes < 1:
+        raise ValueError('max_bytes must be positive')
+    chunks, size, count, before = [], 0, 0, None
+    truncated = False
+    # Descending cursor pages cap work even if entries have enormous payloads.
+    rows_seen = 0
+    while rows_seen < 1000:
+        rows = query_records(path, bot_id, before_id=before, source=source, limit=50, include_payloads=True)
+        if not rows:
+            break
+        for row in rows:
+            before = row['id']
+            rows_seen += 1
+            encoded = json.dumps(row, ensure_ascii=False).encode('utf-8') + b'\n'
+            if len(encoded) > max_bytes:
+                encoded = json.dumps({'id': row['id'], 'event': row['event'],
+                                      'notice': 'Payload exceeds attachment limit; retrieve event detail from SQL.'}).encode() + b'\n'
+                truncated = True
+            if size + len(encoded) > max_bytes:
+                truncated = True
+                break
+            chunks.append(encoded)
+            size += len(encoded)
+            count += 1
+        else:
+            if len(rows) < 50:
+                break
+            continue
+        break
+    if rows_seen >= 1000:
+        truncated = True
+    return RecentLogExport(b''.join(reversed(chunks)), count, size, truncated)

@@ -2,6 +2,7 @@
 
 import io, json, os, sys, asyncio, subprocess, contextlib
 from typing import Optional, Any
+from rich.text import Text
 
 from textual import on, work
 from textual.app import ComposeResult
@@ -16,22 +17,38 @@ from tui.shared import (
 )
 
 LOG_READ_BYTES = 4096
-LOG_LINE_LIMIT = 256000
-
-
-def _trim_log_line(text: str, limit: int = LOG_LINE_LIMIT) -> str:
-    if len(text) <= limit:
-        return text
-    omitted = len(text) - limit
-    keep_start = limit // 2
-    keep_end = limit - keep_start
-    return f"{text[:keep_start]}\n[dim]... omitted {omitted} chars from long log line ...[/dim]\n{text[-keep_end:]}"
-
-
 def _write_process_log(log: RichLog, text: str) -> None:
-    text = _trim_log_line(text.rstrip())
+    text = text.rstrip("\r")
     s = "bold" if "ERROR" in text else "bold" if "WARNING" in text else "" if "INFO" in text else "dim"
-    log.write(f"[{s}]{text}[/{s}]" if s else text)
+    rendered = Text.from_ansi(text)
+    if s:
+        rendered.stylize(s)
+    log.write(rendered)
+
+
+async def _stream_process_log(stream, log, keep_running=lambda: True):
+    """Preserve complete lines and split UTF-8 characters through process EOF."""
+    import codecs
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = []
+    while keep_running():
+        try:
+            chunk = await asyncio.wait_for(stream.read(LOG_READ_BYTES), timeout=0.1)
+        except asyncio.TimeoutError:
+            continue
+        if not chunk:
+            pending.append(decoder.decode(b"", final=True))
+            break
+        lines = decoder.decode(chunk).split("\n")
+        pending.append(lines[0])
+        if len(lines) > 1:
+            _write_process_log(log, "".join(pending))
+            for line in lines[1:-1]:
+                _write_process_log(log, line)
+            pending = [lines[-1]]
+    remainder = "".join(pending)
+    if remainder:
+        _write_process_log(log, remainder)
 
 
 class BotInstanceCard(Vertical):
@@ -50,7 +67,7 @@ class BotInstanceCard(Vertical):
             Button("Log", id=f"toggle-log-{inst.instance_id}", classes="card-btn"),
             classes="card-header",
         )
-        yield RichLog(id=f"log-{inst.instance_id}", highlight=True, markup=True, wrap=True, classes="card-log")
+        yield RichLog(max_lines=None, id=f"log-{inst.instance_id}", highlight=True, markup=True, wrap=True, classes="card-log")
 
     def get_log(self) -> RichLog:
         return self.query_one(f"#log-{self.instance.instance_id}", RichLog)
@@ -362,26 +379,10 @@ class LaunchPage(Vertical):
         except Exception:
             pass
 
-        pending_log = ""
-        while instance.running and instance.process.returncode is None:
-            try:
-                chunk = await asyncio.wait_for(instance.process.stdout.read(LOG_READ_BYTES), timeout=0.1)
-                if chunk:
-                    pending_log += chunk.decode("utf-8", errors="replace")
-                    while "\n" in pending_log:
-                        line, pending_log = pending_log.split("\n", 1)
-                        _write_process_log(log, line)
-                    if len(pending_log) > LOG_LINE_LIMIT:
-                        _write_process_log(log, pending_log)
-                        pending_log = ""
-                elif pending_log:
-                    _write_process_log(log, pending_log)
-                    pending_log = ""
-            except asyncio.TimeoutError:
-                continue
-
-        if pending_log:
-            _write_process_log(log, pending_log)
+        # Drain stdout through EOF even if the process has already exited.
+        await _stream_process_log(instance.process.stdout, log, lambda: instance.running)
+        if instance.running:
+            await instance.process.wait()
 
         if instance.process.returncode is None:
             await self._kill_instance(instance, log)

@@ -14,6 +14,7 @@ from discord_utils import sanitize_mentions
 from hippocampus import Hippocampus, HippocampusConfig
 from bot_config import config
 from tokenizer import count_tokens
+from history_compression import compress_history_body
 
 
 class ContextPrompts(BaseModel):
@@ -56,17 +57,19 @@ async def fetch_history_with_reactions(channel, limit, skip_id=None):
 
 
 def process_history_dual(msgs, reactions_map, temporal_parser, truncation_len, harsh_truncation_len=None):
-    """single pass over history → two outputs"""
+    """Newest-first history → full reflection text and disposable prompt text."""
     simple_lines = []
     formatted_list = []
     trunc_len = harsh_truncation_len or truncation_len
 
-    for msg in msgs:
+    for age, msg in enumerate(msgs):
         name = msg.author.name
         mentions = list(msg.mentions) + list(msg.channel_mentions) + list(msg.role_mentions)
         sanitized = sanitize_mentions(msg.content, mentions)
         simple_lines.append(PROMPTS.simple_message_line.format(name=name, content=sanitized))
-        truncated = truncate_middle(sanitized, max_tokens=trunc_len)
+        truncated = compress_history_body(
+            sanitized, trunc_len, age, config.conversation, mentions=mentions
+        )
         local_ts = msg.created_at.astimezone().replace(tzinfo=None)
         ts_str = local_ts.strftime("%H:%M [%d/%m/%y]")
         temporal = temporal_parser.get_temporal_expression(ts_str)

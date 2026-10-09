@@ -41,7 +41,10 @@ class PathConfig(BaseModel):
 
     def bot_prompts(self, name: str) -> Path: return self.prompts_dir / name
     def bot_memory(self, name: str) -> Path: return self.cache_dir / name / "memory_index" / "memory_cache.pkl"
-    def bot_log(self, name: str) -> Path: return self.cache_dir / name / "logs" / f"bot_log_{name}.jsonl"
+    def bot_log(self, name: str) -> Path:
+        from log_store import database_path
+        path = database_path(name)
+        return path if path.is_absolute() else self.root / path
     def bot_system_prompts(self, name: str) -> Path: return self.bot_prompts(name) / "system_prompts.yaml"
     def bot_prompt_formats(self, name: str) -> Path: return self.bot_prompts(name) / "prompt_formats.yaml"
     def bot_pid(self, name: str) -> Path: return self.cache_dir / name / "bot.pid"

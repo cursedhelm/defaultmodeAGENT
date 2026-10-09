@@ -183,6 +183,7 @@ class DiscordAdapter(PlatformAdapter):
 
     def _wrap_attachment(self, att: discord.Attachment) -> NormalizedAttachment:
         return NormalizedAttachment(
+            source_url=att.url,
             filename=att.filename,
             content_type=att.content_type or "",
             size=att.size,

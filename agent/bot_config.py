@@ -19,8 +19,8 @@ class LogConfig(BaseModel):
     log_format: str = Field(default='%(asctime)s - %(levelname)s - %(message)s')
 
     enable_console: bool = Field(default=True, description="Enable console logging")
-    enable_jsonl: bool = Field(default=True, description="Enable JSONL file logging")
-    enable_sql: bool = Field(default=False, description="Enable SQLite database logging")
+    enable_jsonl: bool = Field(default=False, description="Deprecated; JSONL is generated only for exports")
+    enable_sql: bool = Field(default=True, description="Enable authoritative per-agent SQLite logging")
 
 
 class APIConfig(BaseModel):
@@ -69,6 +69,10 @@ class ConversationConfig(BaseModel):
     truncation_length: int = Field(default=768)
     harsh_truncation_length: int = Field(default=256)
     web_content_truncation_length: int = Field(default=8000)
+    context_compression_enabled: bool = Field(default=False, description="Compress prompt history in budget and age passes; otherwise use existing truncation")
+    compression_recent_messages: int = Field(default=4, ge=1, description="Newest history messages exempt from age compression (still subject to the message budget)")
+    compression_half_life: float = Field(default=8.0, gt=0, description="Message distance over which remaining compressible detail halves")
+    compression_max: float = Field(default=0.8, ge=0, le=0.8, description="Maximum age compression strength")
 
 class PersonaConfig(BaseModel):
     """Persona and response configuration"""
@@ -89,9 +93,9 @@ class SystemConfig(BaseModel):
 class AttentionConfig(BaseModel):
     """Attention mechanism configuration"""
     threshold: int = Field(default=60, description="Fuzzy match threshold for attention triggers (0-100)")
-    default_top_n: int = Field(default=32, description="Default number of top trigrams to extract from memory")
-    default_min_occ: int = Field(default=8, description="Minimum occurrence count for trigrams to be considered")
-    refresh_interval_hours: int = Field(default=24, description="Hours between trigram cache refreshes")
+    default_top_n: int = Field(default=32, ge=1, description="Maximum readable topics supported by surviving memory associations")
+    default_min_occ: int = Field(default=8, ge=2, description="Distinct-memory support target; small corpora use a floor of at least two")
+    refresh_interval_hours: int = Field(default=24, description="Theme snapshot expiry metadata; index changes refresh themes immediately on demand")
     cooldown_minutes: float = Field(default=0.30, description="Minutes between attention trigger activations")
 
     stop_words: Set[str] = Field(default_factory=lambda: {

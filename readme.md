@@ -1,265 +1,128 @@
 <div align="center" style="pointer-events: none;">
 
-<img src="docs/assests/pink_title.png" alt="title" width="75%" style="image-rendering: pixelated;">
+<img src="docs/assests/pink_title.png" alt="defaultMODE" width="75%" style="image-rendering: pixelated;">
 
 </div>
 
-# defaultMODE: Emergent Self-Regulating AI Entities
+# defaultMODE: Agents That Persist
 
-`defaultMODE` is a cognitive architecture for discord agents that remember, forget, and dream.
+`defaultMODE` is a cognitive architecture for agents that remember, reflect, read, and sometimes reach back out. Talk to them on Discord or through the terminal chat interface (more platforms soon).
+Each agent carries its own personality, memories, and developing interests across sessions.
 
-memory systems prune and specialize through use. attention emerges from what the agent already knows. arousal modulates creativity based on context richness. a background process walks memory while idle, generating reflections, strengthening some connections, letting others decay.
+A conversation becomes part of a longer life. Relevant experiences return when something reminds the agent of them. Between conversations, background reflection makes new associations and changes which memories are easiest to recall. Reading adds another source of experience. Restarting the agent resumes that accumulated state.
 
-local-first, model-agnostic. works with ollama, openai, anthropic, vllm, gemini. the skeleton stays coherent even when the model is small.
+Local-first and model-agnostic, defaultMODE supports Ollama, OpenAI, Anthropic, Gemini, vLLM, Unsloth and OpenRouter. Conversation, background reflection, and reading can use different models.
 
-not just another chatbot framework. a framework for entities that persist.
+## An animated skeleton 💀
 
-----
+Keeping a consistent agent in a busy, multi-user conversation takes more than a character prompt. defaultMODE gives the model a persistent structure: a voice, a selective memory, an attention system, and an ongoing process of reflection.
 
-# why defaultMODE?
+The framework's distinctive feature is the coupling between these systems. Memories shape interests. Interests shape attention. Retrieved context changes arousal and response variability. Reflection changes the associations that future conversations will retrieve. The model speaks from the state that this cycle produces.
 
-multi-user chatbots lose themselves. large cloud models can hold character across long conversations, but smaller open-source models collapse—mirroring whoever spoke last, forgetting their own voice after one turn. the longer the context, the more the self dissolves.
-
-most frameworks ignore this. they assume the model will just figure it out.
-
-defaultMODE is an animated skeleton. 💀 the stateful cognitive architecture maintains shape even when the underlying model is small or forgetful. memory, attention, and arousal systems do the work of coherence so the model doesn't have to hold everything in context. you can strip bones out and the thing still stands.
-
-tune `bot_config.py` when running lighter models. the framework adapts; context rot becomes optional.
-
----
-
+The cognitive names describe computational behavior: associative recall, changing response variability, and background reflection.
 
 <table align="center" width="100%">
     <tr>
         <td width="40%" valign="middle">
-            <img src="docs/assests/dmn-visualise.gif" alt="dmn demo" width="100%" style="image-rendering: pixelated;">
+            <img src="docs/assests/dmn-visualise.gif" alt="Default Mode Network visualization" width="100%" style="image-rendering: pixelated;">
         </td>
         <td width="60%" valign="middle">
-            <img src="docs/assests/pink_banner.png" alt="dm banner" width="100%" style="image-rendering: pixelated;">
+            <img src="docs/assests/pink_banner.png" alt="defaultMODE banner" width="100%" style="image-rendering: pixelated;">
         </td>
     </tr>
 </table>
 
----
+## A conversation has an afterlife
 
+When you speak to an agent, it brings together your message, available recent conversation, and relevant memories. Historical timestamps become expressions such as “yesterday morning” or “last week,” helping the model place an experience in time. The response and a subsequent reflection become new memories.
 
+In Discord channels, attention can respond to direct engagement, configured interests, and themes emerging from past interactions. In ordinary direct-message chat, recall is scoped to the user's memories. Public-channel conversations can draw on the agent's broader experience.
 
-# Features and Abilities
+Names are part of that continuity. Terminal chat resolves people from their indexed memory headers and cached platform names, so the interface and agent can address the same person by name while retaining their stable identity underneath.
 
+### Remembering, specializing, forgetting
+
+The **hippocampal retrieval** system recalls experiences related to the current conversation. Optional semantic reranking helps select what belongs in the moment. The **amygdala** uses retrieved memory density to adjust response variability: sparse context encourages restraint, while richer context permits more exploration.
+
+The **Default Mode Network (DMN)** keeps working between conversations. It walks associations, generates thoughts, and thins overlapping retrieval connections. Some memories become more specialized; others gradually lose their connections and are forgotten. Remembering is selective, and the selection changes through use.
+
+Pruning changes a memory's connections before it changes whether that memory survives. Retained memory text remains available in full.
+
+### A fading context, with full memories
+
+Optional **chronpression** gives older conversation bodies a progressively more compressed representation in the model's context. Recent messages retain more detail. Oversized messages first fit their allowance, then older history receives an exponential increase in compression.
+
+The result aims for a fuzzy pidgin of the original: compact language that retains useful cues. A guarded hybrid approach combines prose compression with selection of distinctive sentences when needed. Names, mentions, code, links, quantities, and other sensitive spans receive protection, although strong compression can still lose meaning or omit material that cannot fit.
+
+This is a disposable view for the model. Full interaction records and reflection inputs remain separate from the compressed conversation view. Compression is off by default and can be enabled per agent in **Config**.
+
+### Curiosity can become action
+
+When a memory cannot find a strong enough association, **SPIKE / SEEKING** gives the agent a bounded opportunity to seek grounding. It may revisit an eligible recent conversation, message a related user, search relevant memories, use authorized tools, or choose silence.
+
+The action produces a reflection. An experience grounded by a successful action can replace the unresolved source and return to the normal memory cycle. Choosing silence can let the source go. Outreach is constrained by eligibility and cooldowns, so curiosity does not become an unlimited stream of messages.
+
+### Reading becomes experience
+
+Each agent has its own **bookshelf** and background **READER**. Add a PDF or EPUB, ask about the library, or choose a book for the agent to begin. Reading resumes from its saved place and connects each section with relevant memories and material already read.
+
+The reader can also choose an unread book from the agent's emerging interests. Its reflections enter long-term memory, allowing a book to influence later conversations rather than disappearing when a reading prompt ends.
+
+## Things you can do together
+
+- **Share material:** web pages, YouTube links, text, code, images, and supported attachments can be examined in the context of your conversation. Available models determine which media the agent can analyze.
+- **Work with repositories:** repository indexing and file-focused questions let code become part of the agent's working context.
+- **Keep goals and todos:** ask the agent to maintain your list or its own. Discord users keep a shared list across participating agents; access to another person's list follows sharing permissions.
+- **Develop distinct agents:** give each one its own voice and interests, then observe how different experiences change what it attends to and recalls.
+- **Tune the behavior:** adjust attention, reflection, recall, compression, and model choices, or pause processing while keeping accumulated state.
+
+## The terminal is your observatory
+
+Launch the manager with:
+
+```bash
+python run_tui.py
 ```
-input → attention filter → hippocampal retrieval → reranking by embedding
-                                    ↓
-              context assembly ← temporal parsing ← conversation history
-                                    ↓
-                    amygdala samples arousal from memory density
-                                    ↓
-                         prompt construction → llm → response
-                                    ↓
-                    memory storage → thought generation → dmn integration
-                                    ↑
-              [background: dmn walks, prunes, dreams, forgets]
-                                    │
-                          orphan detected? → spike
-                                    │
-                   score channel surfaces (bm25 + theme resonance)
-                                    │
-                    viable match → outreach → reflect → memory
-```
 
-## cognitive architecture
+The TUI brings conversation and supervision into one place. You can talk to an agent directly, inspect what it remembers, explore its associations, and adjust its personality and behavior.
 
-- **default mode network** — background process performs associative memory walks, generates reflective thoughts, prunes term overlap between related memories, and manages graceful forgetting. the agent dreams between conversations.
-- **spike / SEEKING processor** — when DMN pruning leaves a selected memory unable to resolve an association above its BM25 threshold, the agent spends one bounded action sourcing meaning: reach a recent channel, DM a related user, use authorized todo/bookshelf tools, search related memories with a generated query, or choose silence. every action is durably reflected under the bot's ID; grounded reflections re-enter DMN as reconsolidated successors, while ungrounded sources dissolve.
-- **amygdala complex** — memory density modulates arousal which scales llm temperature dynamically. sparse context → careful, deterministic. rich context → creative, exploratory. emotional tone emerges from cognitive state.
-- **hippocampal formation** — hybrid retrieval blending inverted index with tf-idf scoring and embedding-based reranking at inference time. bandwidth adapts to arousal level for human-like recall under pressure.
-- **temporal integration** — timestamps parsed as natural language expressions ("yesterday morning", "last week") rather than raw datetime, giving the agent intuitive temporal reasoning about its memories.
+| Key | Tab | What you can do |
+| --- | --- | --- |
+| `1` | **Launch** | Start and stop multiple agents, follow their live output, and choose models for chat, reflection, and reading. |
+| `2` | **Logs** | Follow recent recorded activity, search events, browse older entries, and open an event for detail. |
+| `3` | **Prompts** | Create an agent profile and edit or validate its personality and prompt templates. |
+| `4` | **Memory** | Search, read, edit, and remove stored memories. |
+| `5` | **Viz** | Explore a map of memories and their relationships, then select a memory to read it. |
+| `6` | **Config** | Adjust and save settings for an individual agent, including conversation compression. |
+| `7` | **Chat** | Select an agent, model, and user identity, connect, and talk using that agent's persistent memories. |
 
-## attention and engagement
+Terminal **Chat** runs the foreground conversation flow without requiring a live Discord connection. Discord hosts channel attention, live conversation history, and the ongoing background processes. The terminal adapter currently supplies no rolling chat history, so its continuity comes from persisted memories rather than a replay of previous chat turns.
 
-- **fuzzy topic matching** — attention triggers use semantic similarity against defined interests plus emergent themes mined from memory. agents join conversations that resonate with what's already on their mind.
-- **theme emergence** — preferences crystallize from interaction patterns. the agent develops interests it wasn't explicitly given, contributing to attention triggers organically.
-- **distributed homeostasis** — all modules regulate each other. attention depends on themes from memory. arousal depends on memory density. memory quality depends on dmn pruning. no central controller, just coupled oscillators.
+The **Logs** tab queries each agent's durable activity record. Live process output remains available in **Launch**. Memories, activity records, and the model's temporary context have different roles: an activity record explains what happened, memory supports future recall, and context is the selected view used for a particular response.
 
-## context and memory
+Use `1`–`7` to switch tabs and `q` to quit. In **Viz**, use the arrow keys or `w a s d` to move, `+` / `-` to zoom, and `enter` to inspect a memory.
 
-- **channel vs dm siloing** — memories respect privacy boundaries. dm conversations stay private to that user. channel context stays scoped to that space. context switching handled intelligently.
-- **term pruning and decay** — overlapping terms between connected memories are removed during reflection, forcing specialization. memories with no remaining connections are forgotten. the index breathes.
-- **persistence** — pickled inverted index survives restarts. the agent wakes up remembering.
+## Get started
 
-## content ingestion
-
-- **web and youtube grokking** — shared links scraped and processed using holistic "skim" reading rather than narrow chunking. content understood in context, not fragments.
-- **file and image processing** — attachments analyzed with vision models when available. text files, code, images all flow into memory and context.
-- **github integration** — repository indexing, file-specific chat, and rag-style repo questions. code becomes part of the agent's extended mind.
-- **bookshelf + reader** — each agent owns a cached PDF/EPUB library, hybrid chunk index, restart-safe reading position, and an independently configured background READER that reflects into long-term memory.
-
-## discord-native design
-
-- **message conditioning** — username logic, mention handling, reaction tracking, chunking for discord limits, code block preservation. seamless integration without fighting the platform.
-- **multi-agent ready** — multiple bot instances with separate memory indices, api configurations, and personalities. they can coexist and collaborate.
-- **self-invocation** — bot can invoke whitelisted commands from its own responses, enabling tool use and agentic behavior.
-- **graceful degradation** — kill/resume commands, processing toggles, attention on/off. operators maintain control without losing state.
-
-## observability
-
-- **dual logging** — jsonl for streaming analysis, sqlite for structured queries. every interaction, thought generation, and memory operation tracked.
-- **runtime adjustable** — temperature, reranking thresholds, attention sensitivity all tunable without restart. watch the agent shift in real time.
-
-
-
----
-
-# setup
-
-**prerequisites:** python 3.10+, a discord bot token, at least one LLM API key or a local ollama instance.
-
-### 1. clone
+You need Python 3.10+ and a supported model provider or local model service. Add a Discord bot token when you want the agent to participate on Discord.
 
 ```bash
 git clone https://github.com/everyoneisgross/defaultmodeAGENT
 cd defaultmodeAGENT
-```
-
-### 2. run setup
-
-the included `setup.py` handles environment creation, dependency installation, and API key configuration in one pass.
-
-```bash
 python setup.py
 ```
 
-it will:
-- check your python version
-- create a `.venv` virtual environment
-- install all dependencies from `requirements.txt`
-- walk through your `.env`, prompting for any missing API keys (discord tokens, openai, anthropic, gemini, etc.)
-- auto-detect bots from `agent/prompts/` and prompt for their tokens individually
+Setup prepares the environment and guides you through provider credentials. Activate the created virtual environment, then run `python run_tui.py`. In **Prompts**, create or select an agent and shape its voice. Use **Chat** to try a foreground conversation, or configure its Discord token and start it from **Launch** for channel participation and background activity.
 
-**flags:**
-```bash
-python setup.py --install   # venv + packages only, skip .env
-python setup.py --env       # .env config only, skip venv
-```
+Give it conversations to remember, material to explore, and time to reflect. Return to **Memory** and **Viz** to see what those experiences have become.
 
-> keys already present in `.env` are skipped — safe to re-run.
+## Explore further
 
-### 3. create your agent
-
-create a directory under `agent/prompts/` named after your bot:
-
-```
-agent/prompts/your_bot_name/
-├── system_prompts.yaml     # required — personality, attention triggers, dmn prompts
-├── prompt_formats.yaml     # required — message template formats
-└── character_sheet.md      # optional — extended lore and background
-```
-
-minimal `system_prompts.yaml`:
-```yaml
-default_chat: |
-  You are {bot_name}. You have persistent memory and reflect on past interactions.
-  Your intensity is {amygdala_response}%. Your current interests are {themes}.
-```
-
-set the corresponding discord token in `.env`:
-```
-DISCORD_TOKEN_YOUR_BOT_NAME=your_token_here
-```
-
-### 4. launch
-
-directly:
-```bash
-python agent/discord_bot.py --api ollama --model hermes3 --bot-name your_bot_name
-python agent/discord_bot.py --api openai --model gpt-4o --bot-name your_bot_name
-python agent/discord_bot.py --api anthropic --model claude-sonnet-4-6 --bot-name your_bot_name
-```
-
-or use the TUI manager (see below):
-```bash
-python run_bot.py
-```
-
-**supported APIs:** `ollama` · `openai` · `anthropic` · `gemini` · `vllm` · `openrouter`
-
-### shared todo tools
-
-Foreground conversations expose request-bound todo tools to the selected model. The
-agent can maintain its own list, maintain the requester's list when asked, and access
-another mentioned user only when that user has granted access (or the requester is a
-configured Discord manager). DMN, spike, reflection, and other background calls do
-not receive these tools.
-
-Discord commands:
-
-```text
-!todo                  view your list
-!todo <text>           add an item
-!goal <text>           set the goal used for semantic ranking
-!todont <selector>     remove by number, text, ID, or confident semantic match
-!clear_todos confirm   clear your goal and items
-/todo ...              slash commands, including target users and sharing
-```
-
-State is stored transactionally in `cache/shared/todos.sqlite3`. Configure the store
-and its independent embedding provider with the `TODO_*` variables shown in
-`.env.example`. Multiple bots can use the same database: Discord users have one
-shared list, each bot has its own list keyed by bot ID, and audit entries record both
-the requester and executing bot. The first bot to initialize an empty database sets
-the canonical ranking profile so bots with different local model settings cannot
-reorder the shared lists inconsistently. Legacy todont Markdown can be imported once
-with:
-
-```bash
-cd agent
-python -m tools.todos.migration <path-to-todont-cache/todobot/lists> --database ../cache/shared/todos.sqlite3
-```
-
----
-
-# run_bot — TUI manager
-
-`run_bot.py` is a terminal UI for launching and supervising multiple bot instances without leaving your terminal. built on [textual](https://github.com/Textualize/textual).
-
-```bash
-python run_bot.py
-```
-
-requires dependencies from `requirements.txt` to be installed first.
-
-### tabs
-
-| key | tab | description |
-|-----|-----|-------------|
-| `1` | **Launch** | select a bot, API, and model then launch. runs multiple instances simultaneously. each instance gets a live log panel with stop controls. optionally set a separate API/model for the DMN background process. |
-| `2` | **Logs** | reads the JSONL log file for any bot with a cache. keyword search, auto-refresh on a configurable interval (5s / 10s / 30s). last 300 entries shown. |
-| `3` | **Prompts** | view and edit `system_prompts.yaml` and `prompt_formats.yaml` for each bot directly from the TUI. |
-| `4` | **Memory** | inspect, search, edit, and delete stored memories for any bot. supports find-and-replace across the full index. edits warn if the bot is currently running. |
-| `5` | **Viz** | 2D latent-space map of the memory index. nodes are memories projected via TF-IDF + UMAP. navigate with `wasd` / arrow keys, zoom with `+`/`-`, select with `enter` to read memory content. |
-
-### keyboard shortcuts
-
-| key | action |
-|-----|--------|
-| `1`–`5` | switch tabs |
-| `q` | quit (gracefully stops all running bots) |
-| `w a s d` | navigate viz map |
-| `↑ ↓ ← →` | pan viz map |
-| `+ -` | zoom viz map |
-| `enter` | select viz node |
-| `f` | focus viz on selected node |
-
-### dmn split-model
-
-on the Launch tab you can assign a separate API and model specifically for the Default Mode Network. useful for running a cheap/fast local model for dreaming while the main conversation uses a cloud model, or vice versa.
-
----
-
-# Further Reading:
-
-1.  [Cognition Analogy](docs/cognitionanalogy.md)
-2.  [Memory Module](docs/memory.md)
-3.  [Memory Editor](docs/memory_editor.md)
-4.  [Default Mode Network Flow](docs/defaultmode_flow.md)
-5.  [Prompting Guide](docs/prompting.md)
-6.  [Attention Triggers](docs/attention.md)
+- [Cognition analogy](docs/cognitionanalogy.md)
+- [Default Mode Network](docs/defaultmode.md)
+- [Attention and engagement](docs/attention.md)
+- [Chronpression](docs/chronpression.md) and [conversation context compression](docs/context_compression.md)
+- [SPIKE / SEEKING](docs/spike.md)
+- [Bookshelf and READER](docs/bookshelf.md)
+- [Prompting guide](docs/prompting.md)
+- [Commands](docs/commands.md) and [tooling](docs/tooling.md)

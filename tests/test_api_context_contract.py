@@ -153,41 +153,101 @@ def test_loop_templates_use_explicit_assembled_context_name():
         assert "{assembled_context}" in prompt_formats[prompt_name]
 
 
+def test_compressed_foreground_history_never_replaces_memory_or_reflection(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import agent_core
+    from bot_config import config, ConversationConfig
+
+    monkeypatch.setattr(config, "conversation", ConversationConfig(context_compression_enabled=True))
+    monkeypatch.setattr(agent_core, "_themes_memoized", lambda *a, **k: "")
+    history_body = "The original history describes every important experimental measurement. " * 300
+    current_body = "Preserve this full current message. " * 300
+    response_body = "Preserve this full response. " * 300
+    reflections = []
+
+    class Adapter(StubAdapter):
+        async def fetch_history(self, channel_id, limit, skip_id=None):
+            return [SimpleNamespace(
+                id="old", content=history_body, author=SimpleNamespace(name="historian"),
+                mentions=[], channel_mentions=[], role_mentions=[],
+                created_at=datetime.now(timezone.utc),
+            )], {}
+
+        async def send(self, channel_id, text):
+            assert text == response_body.strip()
+
+    class Memory(StubMemoryIndex):
+        def __init__(self):
+            self.writes = []
+
+        async def add_memory_async(self, user_id, text):
+            self.writes.append(text)
+
+    class Runtime(StubRuntime):
+        async def call_api(self, **kwargs):
+            self.call = kwargs
+            return response_body
+
+    async def reflect(**kwargs):
+        reflections.append(kwargs)
+
+    monkeypatch.setattr(agent_core, "generate_and_save_thought", reflect)
+    runtime, memory = Runtime(), Memory()
+    msg = NormalizedMessage(
+        id="current", content=current_body, author_id="user", author_name="user",
+        channel_id="1", channel_name="test", guild_name="guild", is_dm=False, mentions_bot=True,
+    )
+
+    async def turn():
+        await process_message(
+            msg, Adapter(), runtime, memory,
+            {"introduction": "{assembled_context}\n@{user_name}: {user_message}"},
+            {"default_chat": "persona"},
+        )
+        await asyncio.sleep(0)  # Let the scheduled reflection capture its inputs.
+
+    asyncio.run(turn())
+    assert history_body not in runtime.call["user_content"]
+    assert current_body in runtime.call["user_content"]
+    assert len(memory.writes) == 1
+    assert current_body in memory.writes[0]
+    assert response_body.strip() in memory.writes[0]
+    assert reflections[0]["memory_text"] == memory.writes[0]
+    assert history_body in reflections[0]["conversation_context"]
+
+
 def test_no_persona_uses_the_ambiguous_context_placeholder():
     for prompt_path in (AGENT_DIR / "prompts").glob("*/prompt_formats.yaml"):
         assert "{context}" not in prompt_path.read_text(encoding="utf-8"), prompt_path
 
 
-def test_api_jsonl_logging_is_batched_off_thread(tmp_path, monkeypatch):
-    log_path = tmp_path / "api.jsonl"
-    writer = api_client._BatchedJsonlWriter(
-        queue_size=16,
-        batch_size=8,
-        flush_interval=0.02,
-    )
-    caller_thread = threading.get_ident()
-    writer_threads = []
-    original_write_batch = writer._write_batch
+def test_api_sql_logging_is_off_thread_and_ordered(tmp_path, monkeypatch):
+    import log_store
+    writer = log_store.SQLLogStore(tmp_path / "api.db", "test")
+    caller = threading.get_ident()
+    threads = []
+    original = log_store.write_record
 
-    def tracked_write_batch(batch):
-        writer_threads.append(threading.get_ident())
-        original_write_batch(batch)
+    def tracked(*args):
+        threads.append(threading.get_ident())
+        return original(*args)
 
-    writer._write_batch = tracked_write_batch
-    monkeypatch.setattr(api_client, "_api_log_writer", writer)
-
-    for index in range(5):
-        api_client.log_to_jsonl({"index": index}, str(log_path))
-    writer.shutdown(timeout=2.0)
-
-    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert records == [{"index": index} for index in range(5)]
-    assert writer_threads
-    assert all(thread_id != caller_thread for thread_id in writer_threads)
+    monkeypatch.setattr(log_store, "write_record", tracked)
+    monkeypatch.setattr(api_client, "log_api_record", lambda data: writer.submit(data, "api"))
+    futures = [api_client.log_api_record({"index": index}) for index in range(5)]
+    writer.shutdown()
+    assert all(future.result() for future in futures)
+    rows = log_store.query_records(writer.path, "test", after_id=0)
+    assert [row["index"] for row in rows] == list(range(5))
+    assert all(thread != caller for thread in threads)
+    assert not list(tmp_path.glob("*.jsonl"))
 
 
-def test_api_jsonl_logger_rejects_records_after_shutdown(tmp_path):
-    writer = api_client._BatchedJsonlWriter(flush_interval=0.01)
-    writer.shutdown(timeout=2.0)
-
-    assert writer.submit({"late": True}, str(tmp_path / "late.jsonl")) is False
+def test_api_sql_logger_rejects_records_after_shutdown(tmp_path):
+    import pytest
+    from log_store import SQLLogStore
+    writer = SQLLogStore(tmp_path / "api.db", "test")
+    writer.shutdown()
+    with pytest.raises(RuntimeError, match="closed"):
+        writer.submit({"late": True})

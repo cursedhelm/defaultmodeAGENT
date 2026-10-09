@@ -8,7 +8,6 @@ no imports from discord or discord_bot.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import inspect
 import os
 import re
@@ -110,11 +109,6 @@ PROMPTS = CorePrompts()
 # Module-level temporal parser (stateless utility)
 _temporal_parser = TemporalParser()
 
-# Per-task themes cache (same pattern as discord_bot.py)
-_themes_ctx: contextvars.ContextVar[Dict] = contextvars.ContextVar(
-    "themes_ctx", default={}
-)
-
 # Config constants — mirrors what discord_bot.py reads at module level
 MAX_CONVERSATION_HISTORY = config.conversation.max_history
 MINIMAL_CONVERSATION_HISTORY = config.conversation.minimal_history
@@ -153,14 +147,9 @@ def _fallback_prompt(kind: str, *, assembled_context: str, filename: str, user_m
 
 
 def _themes_memoized(memory_index, user_id: str, mode: str = "sections") -> str:
-    d = _themes_ctx.get()
-    k = (user_id, mode)
-    if k in d:
-        return d[k]
-    s = format_themes_for_prompt(memory_index, user_id, mode=mode)
-    d[k] = s
-    _themes_ctx.set(d)
-    return s
+    # Extraction is already cached by index revision; rendered blocks must not
+    # survive that revision or leak between agents sharing a user ID.
+    return format_themes_for_prompt(memory_index, user_id, mode=mode)
 
 
 def _log(runtime: AgentRuntime, data: dict) -> None:
@@ -271,7 +260,8 @@ async def process_message(
         history_msgs, reactions_map = history_result
         url_results = await asyncio.gather(*url_tasks) if url_tasks else []
 
-        simple_ctx, formatted_msgs = process_history_dual(
+        simple_ctx, formatted_msgs = await asyncio.to_thread(
+            process_history_dual,
             history_msgs, reactions_map, _temporal_parser, TRUNCATION_LENGTH
         )
 
@@ -303,7 +293,7 @@ async def process_message(
             user_message=sanitized_content,
         ).lstrip()
 
-        themes = _themes_memoized(memory_index, user_id, mode="sections")
+        themes = await asyncio.to_thread(_themes_memoized, memory_index, user_id, mode="sections")
         system_prompt = (
             system_prompts["default_chat"]
             .replace("{amygdala_response}", str(runtime.amygdala_response))
@@ -422,6 +412,16 @@ async def process_files(
     if not attachments and not urls:
         await adapter.send(msg.channel_id, "No attachments or URLs found.")
         return
+
+    _log(runtime, {
+        'event': 'media_received', 'user_id': user_id, 'user_name': user_name,
+        'channel_id': msg.channel_id,
+        'media': ([{'filename': a.filename, 'mime_type': a.content_type,
+                   'byte_count': a.size, 'source_uri': getattr(a, 'source_url', None),
+                   'kind': a.content_type.split('/')[0] if a.content_type else 'document',
+                   'capture_status': 'metadata_only'} for a in attachments]
+                  + [{'source_uri': url, 'kind': 'url', 'capture_status': 'metadata_only'} for url in urls]),
+    })
 
     if not user_message:
         user_message = adapter.sanitize_content(msg.content, msg)
@@ -673,7 +673,8 @@ async def process_files(
             await adapter.send(msg.channel_id, "No valid files found to analyze after processing.")
             return
 
-        _, formatted_msgs = process_history_dual(
+        _, formatted_msgs = await asyncio.to_thread(
+            process_history_dual,
             history_msgs, reactions_map, _temporal_parser, HARSH_TRUNCATION_LENGTH
         )
 
@@ -685,7 +686,7 @@ async def process_files(
         sanitized_assembled_context = adapter.sanitize_content(assembled_context, msg)
 
         amygdala = str(runtime.amygdala_response)
-        themes = ", ".join(_themes_memoized(memory_index, user_id, mode="just_user").split())
+        themes = ", ".join((await asyncio.to_thread(_themes_memoized, memory_index, user_id, mode="just_user")).split())
 
         media_count = sum(bool(x) for x in (has_images, has_audio, has_video, has_text))
         if media_count > 1:
@@ -870,6 +871,10 @@ async def process_files(
                 "timestamp": datetime.now().isoformat(),
                 "user_id": user_id,
                 "user_name": user_name,
+                "media": [{"filename": a.filename, "mime_type": a.content_type,
+                           "byte_count": a.size, "source_uri": getattr(a, "source_url", None),
+                           "kind": a.content_type.split("/")[0] if a.content_type else "document",
+                           "capture_status": "metadata_only"} for a in attachments],
                 "files_processed": {
                     "images": image_files,
                     "audio": audio_files,
@@ -926,7 +931,7 @@ async def generate_and_save_thought(
     if file_context:
         rendered_user_content += PROMPTS.file_context_suffix.format(file_context=file_context)
 
-    themes = _themes_memoized(memory_index, user_id, mode="sections")
+    themes = await asyncio.to_thread(_themes_memoized, memory_index, user_id, mode="sections")
     thought_system_prompt = (
         system_prompts["thought_generation"]
         .replace("{amygdala_response}", str(runtime.amygdala_response))

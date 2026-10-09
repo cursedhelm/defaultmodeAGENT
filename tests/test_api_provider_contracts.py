@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import Future
 import copy
 import sys
 from pathlib import Path
@@ -11,6 +12,12 @@ if str(AGENT_DIR) not in sys.path:
 
 import api_client
 from api_schema import ProviderConfig, ProviderOptions, ProviderResponse, ReasoningConfig, SamplingConfig, ToolCall, ToolSpec
+
+
+def completed_log(*args, **kwargs):
+    future = Future()
+    future.set_result("logged")
+    return future
 
 
 def run(coro):
@@ -244,7 +251,7 @@ def test_openai_reasoning_tools_use_responses_protocol(monkeypatch):
     api_client.api.api_key = "key"
     api_client.api.model_name = "gpt-5.6-sol"
     monkeypatch.setattr(api_client.openai, "AsyncOpenAI", FakeResponsesClient)
-    monkeypatch.setattr(api_client, "log_to_jsonl", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_client, "log_api_record", completed_log)
     monkeypatch.setattr(api_client, "_console_preview", lambda *args, **kwargs: None)
     try:
         result = run(api_client.call_api_detailed(
@@ -470,7 +477,7 @@ def test_explicit_reasoning_overrides_nested_options_and_state(monkeypatch):
         return ProviderResponse(provider="openai", model="gpt-4.1-mini", content="ok")
 
     monkeypatch.setattr(api_client, "_call_openai_compat", fake_call)
-    monkeypatch.setattr(api_client, "log_to_jsonl", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_client, "log_api_record", completed_log)
     monkeypatch.setattr(api_client, "_console_preview", lambda *args, **kwargs: None)
     try:
         result = run(api_client.call_api_detailed(

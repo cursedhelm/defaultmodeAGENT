@@ -19,6 +19,7 @@ from tui.shared import (
     load_tui_names,
     save_tui_names,
 )
+from adapters.user_names import discord_user_id, indexed_user_names
 
 _NEW_USER = "__new__"
 _CHANNEL_ID = "tui-chat"
@@ -50,11 +51,9 @@ class ChatPage(Vertical):
     Selects a bot, API, model, and user-id then routes messages through
     agent_core.process_message using TUIAdapter + TUIRuntime.
 
-    User IDs in the memory index are Discord snowflakes.  "Resolve Names"
-    looks them up once via the Discord REST API (using the bot token from .env)
-    and caches the results in tui_names.json.  Subsequent runs are fully
-    offline.  The "Use display names" toggle controls whether the agent sees
-    the resolved name or the raw ID in prompts and memories.
+    Names come from indexed owner headers and the platform name cache.
+    "Resolve Names" optionally refreshes Discord identities via REST.
+    The original index key always remains the memory ownership key.
     """
 
     def compose(self) -> ComposeResult:
@@ -167,16 +166,21 @@ class ChatPage(Vertical):
             users = sorted(cache.get("user_memories", {}).keys())
             counts = {uid: len(cache["user_memories"][uid]) for uid in users}
         except Exception:
+            cache = {}
             users = []
             counts = {}
         try:
             tui_names = load_tui_names(bot_name)
         except Exception:
             tui_names = {}
-        self.app.call_from_thread(self._apply_users, users, counts, tui_names)
+        names = indexed_user_names(cache, tui_names)
+        self.app.call_from_thread(self._apply_users, users, counts, names, bot_name)
 
-    def _apply_users(self, users: list, counts: dict, tui_names: dict) -> None:
+    def _apply_users(self, users: list, counts: dict, tui_names: dict, bot_name: str) -> None:
+        if bot_name != self._selected_bot:
+            return
         self._tui_names = tui_names
+        self._sync_user_names()
         self._cached_users = users
         self._cached_counts = counts
         lv = self.query_one("#chat-user-list", ListView)
@@ -184,8 +188,8 @@ class ChatPage(Vertical):
         lv.append(SelectableItem("(+ new)", _NEW_USER, "enter id below", True))
         for uid in users:
             display = tui_names.get(uid, "")
-            subtitle = f"{display} • {counts.get(uid, 0)} mem" if display else f"{counts.get(uid, 0)} mem"
-            lv.append(SelectableItem(uid, uid, subtitle, True))
+            subtitle = f"{uid} • {counts.get(uid, 0)} mem" if display else f"{counts.get(uid, 0)} mem"
+            lv.append(SelectableItem(display or uid, uid, subtitle, True))
         inp = self.query_one("#chat-user-input", Input)
         if not users:
             inp.display = True
@@ -204,7 +208,7 @@ class ChatPage(Vertical):
             btn.disabled = True
             return
         token_key = f"DISCORD_TOKEN_{self._selected_bot.upper()}"
-        btn.disabled = not bool(os.environ.get(token_key))
+        btn.disabled = not bool(os.environ.get(token_key) or os.environ.get("DISCORD_TOKEN"))
 
     @on(Button.Pressed, "#chat-resolve-btn")
     def on_resolve_pressed(self) -> None:
@@ -212,17 +216,16 @@ class ChatPage(Vertical):
             return
         self._set_status("[dim]resolving names from Discord...[/dim]")
         self.query_one("#chat-resolve-btn", Button).disabled = True
-        self._resolve_discord_names(self._selected_bot)
+        self._resolve_discord_names(self._selected_bot, list(self._cached_users), dict(self._tui_names))
 
     @work(thread=True)
-    def _resolve_discord_names(self, bot_name: str) -> None:
+    def _resolve_discord_names(self, bot_name: str, users: list, names: dict) -> None:
         """
-        For every user_id in the memory index that has no cached name,
-        call the Discord REST API with the bot token to get the display name.
+        Refresh indexed Discord identities with the bot token.
         Saves results to tui_names.json; no network needed after this.
         """
         token_key = f"DISCORD_TOKEN_{bot_name.upper()}"
-        token = os.environ.get(token_key)
+        token = os.environ.get(token_key) or os.environ.get("DISCORD_TOKEN")
         if not token:
             self.app.call_from_thread(
                 self._set_status,
@@ -231,26 +234,28 @@ class ChatPage(Vertical):
             self.app.call_from_thread(self._refresh_resolve_btn)
             return
 
-        uncached = [uid for uid in self._cached_users if uid not in self._tui_names]
+        uncached = [uid for uid in users if discord_user_id(uid) is not None]
         if not uncached:
-            self.app.call_from_thread(self._set_status, "all names already cached")
+            self.app.call_from_thread(self._set_status, "no Discord identities to resolve")
             self.app.call_from_thread(self._refresh_resolve_btn)
             return
 
-        updated = dict(self._tui_names)
+        updated = dict(names)
         resolved = 0
         for uid in uncached:
-            name = _discord_lookup(uid, token)
+            name = _discord_lookup(discord_user_id(uid), token)
             if name:
                 updated[uid] = name
                 resolved += 1
             time.sleep(0.1)  # respect Discord rate limits
 
         save_tui_names(bot_name, updated)
-        self.app.call_from_thread(self._on_names_resolved, updated, resolved, len(uncached))
+        self.app.call_from_thread(self._on_names_resolved, updated, resolved, len(uncached), bot_name)
 
-    def _on_names_resolved(self, names: dict, resolved: int, total: int) -> None:
-        self._apply_users(self._cached_users, self._cached_counts, names)
+    def _on_names_resolved(self, names: dict, resolved: int, total: int, bot_name: str) -> None:
+        if bot_name != self._selected_bot:
+            return
+        self._apply_users(self._cached_users, self._cached_counts, names, bot_name)
         self._set_status(
             f"resolved [bold]{resolved}/{total}[/bold] names from Discord"
             + (" (non-Discord IDs skipped)" if resolved < total else "")
@@ -265,6 +270,10 @@ class ChatPage(Vertical):
             return
         self._selected_bot = event.item.value
         self._selected_user = None
+        self._tui_names = {}
+        self._connected = False
+        self.query_one("#chat-input", Input).disabled = True
+        self.query_one("#chat-send-btn", Button).disabled = True
         self._populate_users(self._selected_bot)
         self._refresh_resolve_btn()
         self._refresh_connect()
@@ -349,6 +358,18 @@ class ChatPage(Vertical):
             return self._tui_names.get(self._selected_user, self._selected_user)
         return self._selected_user or ""
 
+    def _sync_user_names(self) -> None:
+        if self._runtime is not None and self._connected_bot == self._selected_bot:
+            use = self.query_one("#chat-use-names", Checkbox).value
+            names = self._tui_names if use else {}
+            self._runtime.set_user_names(names)
+            self._adapter.user_names = dict(names)
+
+    @on(Checkbox.Changed, "#chat-use-names")
+    def on_use_names_changed(self) -> None:
+        if hasattr(self, "_runtime"):
+            self._sync_user_names()
+
     # ── Connect flow ───────────────────────────────────────────────────────────
 
     @on(Button.Pressed, "#chat-connect-btn")
@@ -401,6 +422,9 @@ class ChatPage(Vertical):
         from adapters.tui_adapter import TUIAdapter
         from attention import snapshot_theme_cache
 
+        if runtime.agent_name != self._selected_bot:
+            return
+
         log = self.query_one("#chat-log", RichLog)
         bot_label = runtime.agent_name
 
@@ -417,12 +441,13 @@ class ChatPage(Vertical):
         self._system_prompts = system_prompts
         self._connected = True
         self._connected_bot = runtime.agent_name
+        self._sync_user_names()
         STATE.register_live_context(
             self._connected_bot,
             memory_index,
             runtime=runtime,
             user_id=self._selected_user,
-            theme_provider=snapshot_theme_cache,
+            theme_provider=lambda: snapshot_theme_cache(memory_index),
         )
 
         model = self._selected_model or get_default_model(self._selected_api)
@@ -455,7 +480,7 @@ class ChatPage(Vertical):
         self._do_send()
 
     def _do_send(self) -> None:
-        if not self._connected:
+        if not self._connected or not self._selected_user or self._connected_bot != self._selected_bot:
             return
         inp = self.query_one("#chat-input", Input)
         text = inp.value.strip()
@@ -467,18 +492,22 @@ class ChatPage(Vertical):
 
         display = self._resolved_name()
         self.query_one("#chat-log", RichLog).write(f"[bold]{display}:[/bold] {text}\n")
-        self._dispatch(text)
+        self._dispatch(
+            text, self._selected_user, display, self._adapter, self._runtime,
+            self._memory_index, self._prompt_formats, self._system_prompts,
+        )
 
     @work()
-    async def _dispatch(self, text: str) -> None:
+    async def _dispatch(self, text: str, user_id: str, display: str, adapter, runtime,
+                        memory_index, prompt_formats, system_prompts) -> None:
         from adapters.base import NormalizedMessage
         from agent_core import process_message
 
         msg = NormalizedMessage(
             id=str(uuid.uuid4()),
             content=text,
-            author_id=self._selected_user,
-            author_name=self._resolved_name(),  # what the agent sees in prompts + memories
+            author_id=user_id,
+            author_name=display,
             channel_id=_CHANNEL_ID,
             channel_name="tui",
             guild_name=None,
@@ -489,20 +518,20 @@ class ChatPage(Vertical):
         try:
             await process_message(
                 msg=msg,
-                adapter=self._adapter,
-                runtime=self._runtime,
-                memory_index=self._memory_index,
-                prompt_formats=self._prompt_formats,
-                system_prompts=self._system_prompts,
+                adapter=adapter,
+                runtime=runtime,
+                memory_index=memory_index,
+                prompt_formats=prompt_formats,
+                system_prompts=system_prompts,
                 github_repo=None,
             )
         except Exception as exc:
             self.query_one("#chat-log", RichLog).write(f"[bold]error:[/bold] {exc}\n")
         finally:
             inp = self.query_one("#chat-input", Input)
-            inp.disabled = False
+            inp.disabled = not self._connected
             inp.focus()
-            self.query_one("#chat-send-btn", Button).disabled = False
+            self.query_one("#chat-send-btn", Button).disabled = not self._connected
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 

@@ -18,7 +18,7 @@ class TUIRuntime:
 
     - No Discord dependency.
     - No SpikeProcessor (spike requires live Discord channels).
-    - resolve_user returns the uid as-is (no network lookup).
+    - resolve_user uses the same offline identity mapping as the chat UI.
     """
 
     def __init__(self, bot_name: str, api_type: str, model: Optional[str] = None):
@@ -26,6 +26,7 @@ class TUIRuntime:
         self._agent_name = bot_name
         self._amygdala = 50
         self._processing = True
+        self.user_names = {}
 
         # Isolated api_client module instance keyed by (bot, api_type) so two
         # simultaneous connections can't overwrite each other's api.api_type.
@@ -38,7 +39,7 @@ class TUIRuntime:
             spec.loader.exec_module(mod)
             sys.modules[module_key] = mod
         mod = sys.modules[module_key]
-        mod.initialize_api_client(argparse.Namespace(api=api_type, model=model))
+        mod.initialize_api_client(argparse.Namespace(api=api_type, model=model, bot_name=bot_name))
         self._api = mod
 
         from logger import BotLogger
@@ -101,7 +102,10 @@ class TUIRuntime:
     # ── User resolution ────────────────────────────────────────────────────────
 
     async def resolve_user(self, uid: str) -> str:
-        return uid  # no Discord lookup available
+        return self.user_names.get(str(uid), str(uid))
+
+    def set_user_names(self, names: dict) -> None:
+        self.user_names = dict(names)
 
     # ── LLM access ────────────────────────────────────────────────────────────
 
@@ -117,9 +121,11 @@ class TUIRuntime:
         from tools.bundle import merge_tool_bundles
 
         raw_actor_id = str(msg.author_id)
+        from .user_names import discord_user_id
+        discord_id = discord_user_id(raw_actor_id)
         actor_key = (
-            f"discord:{raw_actor_id}"
-            if raw_actor_id.isdigit()
+            f"discord:{discord_id}"
+            if discord_id is not None
             else f"tui-user:{raw_actor_id.replace(':', '_')}"
         )
         actor = Principal(

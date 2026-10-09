@@ -14,6 +14,43 @@ The practical win: a 15k token youtube transcript at 0.7 compression becomes ~5k
 
 ## Method
 
+### Sensitive spans and guarded hybrid fitting
+
+Sensitive spans are masked before cleaning, required during word selection, and
+protected through fuzzy and terminal pidgin passes. They are restored after the
+last cleanup. This protects exact code (including indentation), URLs, literal
+mentions, resolved participant labels, numeric quantities/units, logical
+qualifiers, quoted text and non-ASCII identifiers. It does not freeze the entire
+sentence. Surrounding prose remains eligible for lossy compression even above
+the 0.8 pidgin threshold. Protected spans do not weaken as strength increases.
+
+The existing `compression`, `fuzzy_strength` and `horizon` controls retain their
+roles. Compression is a heuristic removal strength, not an exact token ratio;
+protected material creates a floor. Strength zero returns the input unchanged.
+Higher settings accept loss of predicates, details and relationships despite
+preserving sensitive spelling. Preservation of a negation alone is not a
+guarantee that its scope remains reconstructible.
+
+For a hard context budget, `fit_compressed_units(compressed, budget)` adds a
+sentence-rarity selection pass over already-compressed material. It restores
+source order and never slices code, URLs or other masked spans. Code and
+participant units receive priority when they fit. Whole units may be omitted.
+Prompt history uses this hybrid before its existing truncation fallback; full
+reflection inputs and canonical memory records retain their original wiring.
+
+```python
+compressed = chronomic_filter(
+    text, compression=0.85, fuzzy_strength=1.0, horizon=6,
+    protected_labels=("@Jane Doe",),
+)
+fitted = fit_compressed_units(compressed, 4096, protected_labels=("@Jane Doe",))
+```
+
+`fit_compressed_units` uses the agent's `cl100k_base` tokenizer. If no atomic
+unit fits it returns an empty string; history then falls back to truncation to
+honor the cap. Direct `chronomic_filter` does not automatically impose a token
+ceiling. No new bot configuration switch or logging flow is introduced.
+
 ### Edge-Scored Salience Graph
 
 Rather than scoring words in isolation, we build a proximity graph over content words:

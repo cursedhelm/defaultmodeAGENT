@@ -6,7 +6,6 @@ from discord.ext.commands.view import StringView
 # standard libraries
 import asyncio
 import os
-import contextvars
 import mimetypes
 import yaml
 from datetime import datetime
@@ -51,7 +50,7 @@ from bot_config import (
 )
 # libraries logging import for jsonl, sqlite and info logging
 from logger import BotLogger
-from log_export import read_recent_jsonl
+from log_export import export_sql_logs
 from pydantic import BaseModel, Field
 
 init_logging()
@@ -89,17 +88,8 @@ PROMPTS = BotPrompts()
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 
-_themes_ctx = contextvars.ContextVar('themes_ctx', default={})
-
 def format_themes_for_prompt_memoized(mi, uid, mode="just_user"):
-    d=_themes_ctx.get()
-    k=(uid,mode)
-    if k in d:
-        return d[k]
-    s=format_themes_for_prompt(mi,uid,mode=mode)
-    d[k]=s
-    _themes_ctx.set(d)
-    return s
+    return format_themes_for_prompt(mi,uid,mode=mode)
 
 # Access config values
 HIPPOCAMPUS_BANDWIDTH = config.persona.hippocampus_bandwidth
@@ -121,22 +111,16 @@ MOOD_COEFF = config.persona.mood_coefficient
 # Attention system control
 attention_enabled = True
 
-def log_to_jsonl(data, bot_id=None):
-    """Log data to JSONL file and SQLite database with consistent timestamp format.
+def log_event(data, bot_id=None):
+    """Compatibility facade: persist an event to this bot's SQL database.
     
     Args:
         data (dict): Data to log
         bot_id (str, optional): Bot identifier for log filename. If None, uses current bot's name.
     """
-    # Get or create logger instance using bot's name if not specified
-    if not hasattr(log_to_jsonl, '_logger'):
-        log_to_jsonl._logger = None    
-    # Update logger if bot_id changes or not initialized
-    current_bot_id = bot_id or (bot.user.name if bot and bot.user else "default")
-    if not log_to_jsonl._logger or log_to_jsonl._logger.bot_id != current_bot_id:
-        log_to_jsonl._logger = BotLogger(current_bot_id)
-    # Use logger to handle both JSONL and SQLite logging
-    log_to_jsonl._logger.log(data)
+    logger = getattr(bot, "logger", None) if bot is not None else None
+    (logger or BotLogger(bot_id or "default")).log(data)
+
 
 def update_temperature(intensity: int) -> None:
     """Update the bot's temperature based on intensity value. Manages Amagdala response and API client temperature/top p."""
@@ -375,7 +359,7 @@ async def generate_and_save_thought(memory_index, user_id, user_name, memory_tex
     bot.logger.debug(f"Pre-memory addition string: {memory_string}")
     await memory_index.add_memory_async(user_id, memory_string)
     bot.logger.debug(f"Post-memory addition: {memory_index.user_memories[user_id][-1]}")
-    log_to_jsonl({
+    log_event({
         'event': 'thought_generation',
         'timestamp': datetime.now().isoformat(),
         'user_id': user_id,
@@ -703,7 +687,7 @@ def setup_bot(prompt_path=None, bot_id=None):
         bot.agent_id = str(bot.user.id)
         bot.agent_name = bot.user.name
 
-        bot.dmn_processor.logger = BotLogger(bot.user.name)
+        bot.dmn_processor.logger = bot.logger
         async def _start_spike_and_dmn():
             if bot.spike_processor is not None:
                 await bot.spike_processor.initialize()
@@ -711,7 +695,7 @@ def setup_bot(prompt_path=None, bot_id=None):
             bot.logger.info('DMN processor started')
         bot.loop.create_task(_start_spike_and_dmn())
         if bot.reading_processor is not None:
-            bot.reading_processor.logger = BotLogger(bot.user.name)
+            bot.reading_processor.logger = bot.logger
             bot.loop.create_task(bot.reading_processor.start())
             bot.logger.info('READER processor starting')
 
@@ -746,7 +730,7 @@ def setup_bot(prompt_path=None, bot_id=None):
                 bot.logger.error(f"Slash command sync failed: {str(e)}")
                 bot.logger.error(traceback.format_exc())
 
-        log_to_jsonl({
+        log_event({
             'event': 'bot_ready',
             'timestamp': datetime.now().isoformat(),
             'bot_name': bot.user.name,
@@ -940,7 +924,7 @@ def setup_bot(prompt_path=None, bot_id=None):
         """Store a custom memory for the invoking user."""
         memory_index.add_memory(str(ctx.author.id), memory_text)
         await ctx.send("Memory added successfully.")
-        log_to_jsonl({
+        log_event({
             'event': 'add_memory',
             'timestamp': datetime.now().isoformat(),
             'user_id': str(ctx.author.id),
@@ -955,7 +939,7 @@ def setup_bot(prompt_path=None, bot_id=None):
         user_id = str(ctx.author.id)
         memory_index.clear_user_memories(user_id)
         await ctx.send("Your memories have been cleared.")
-        log_to_jsonl({
+        log_event({
             'event': 'clear_user_memories',
             'timestamp': datetime.now().isoformat(),
             'user_id': user_id,
@@ -1426,7 +1410,7 @@ def setup_bot(prompt_path=None, bot_id=None):
     @bot.command(name='get_logs')
     @commands.check(lambda ctx: config.discord.has_command_permission('get_logs', ctx))
     async def get_logs(ctx, source: str = 'all'):
-        """DM recent bot/API JSONL without loading the complete logs into memory."""
+        """Query committed SQL logs and generate bounded attachments."""
         aliases = {'calls': 'api', 'both': 'all'}
         source = aliases.get(source.casefold().strip(), source.casefold().strip())
         if source not in {'all', 'bot', 'api'}:
@@ -1435,28 +1419,22 @@ def setup_bot(prompt_path=None, bot_id=None):
 
         try:
             max_bytes = 1 * 1024 * 1024
-            requested = []
-            if source in {'all', 'bot'}:
-                requested.append(('bot', getattr(bot.logger, 'jsonl_path', None)))
-            if source in {'all', 'api'}:
-                requested.append(('api', getattr(bot, 'api_log_path', None)))
-
+            await asyncio.to_thread(bot.logger.flush)
             exports = []
             unavailable = []
-            for label, path in requested:
-                if not path or not os.path.isfile(path) or os.path.getsize(path) == 0:
+            labels = ('bot', 'api') if source == 'all' else (source,)
+            for label in labels:
+                export = await asyncio.to_thread(export_sql_logs, bot.logger.db_path,
+                                                 bot.logger.bot_id, max_bytes, label)
+                if export.payload:
+                    exports.append((label, export))
+                else:
                     unavailable.append(label)
-                    continue
-                export = await asyncio.to_thread(read_recent_jsonl, path, max_bytes)
-                if not export.payload:
-                    unavailable.append(label)
-                    continue
-                exports.append((label, export))
 
             if not exports:
                 await ctx.send(
                     "No requested logs are available yet. "
-                    "API logs begin in the per-bot log directory after restart."
+                    "Logs are queried from this agent's SQL database."
                 )
                 return
 
@@ -1471,10 +1449,10 @@ def setup_bot(prompt_path=None, bot_id=None):
                     stream,
                     filename=f"{safe_bot_name}_recent_{label}_logs.jsonl",
                 ))
-                scope = "tail" if export.truncated else "complete file"
+                scope = "bounded query" if export.truncated else "query results"
                 summary.append(
                     f"{label}: {export.entry_count} entries, {scope}, "
-                    f"source {export.source_bytes:,} bytes"
+                    f"attachment {len(export.payload):,} bytes"
                 )
             if unavailable:
                 summary.append(f"unavailable: {', '.join(unavailable)}")
@@ -1564,10 +1542,7 @@ if __name__ == "__main__":
             logger.critical("No Discord token found in environment variables")
             exit(1)
     # Create private API client for this bot
-    args.api_log_path = os.path.join(
-        logger.log_dir,
-        f"api_calls_{logger.bot_id}.jsonl",
-    )
+    args.bot_name = logger.bot_id
     private_api = load_private_api_client(args.bot_name or "default", args)
     # Override DMN config with command line arguments if provided
     if args.use_chronpression:
@@ -1588,7 +1563,7 @@ if __name__ == "__main__":
     )
     # Attach per-bot API handles
     bot.api = private_api.api
-    bot.api_log_path = private_api.api.api_log_path
+    bot.log_db_path = private_api.api.log_db_path
     bot.api_worker = api_worker
     bot.call_api = api_worker.call_api
     bot.update_api_temperature = private_api.update_api_temperature
@@ -1650,7 +1625,7 @@ if __name__ == "__main__":
         return make_live_payload(
             bot.memory_index._snapshot(),
             runtime=runtime_state,
-            themes=snapshot_theme_cache(),
+            themes=snapshot_theme_cache(bot.memory_index),
         )
     bot._viz_live_server = None
     try:
@@ -1679,3 +1654,4 @@ if __name__ == "__main__":
             bot._viz_live_server.stop()
         api_worker.shutdown()
         private_api.shutdown_api_logger()
+        bot.logger.flush()

@@ -24,10 +24,12 @@ _MIN_GLOBAL_MEMORIES    = 20    # corpus must be at least this large to learn
 _MIN_USER_MEMORIES      = 15    # per-user corpus floor
 
 class AtomicSaver:
-    def __init__(self,path,get_state,debounce=0.3,logger=None,on_save=None):
+    def __init__(self,path,get_state,debounce=0.3,logger=None,on_save=None,on_request=None):
         self.path=path; self.get_state=get_state; self.ev=threading.Event(); self.debounce=debounce; self.logger=logger; self.on_save=on_save
+        self.on_request=on_request
         threading.Thread(target=self._run,name="mem.save",daemon=True).start()
     def request(self):
+        if self.on_request: self.on_request()
         if self.logger: self.logger.info("mem.save.req")
         self.ev.set()
     def save_now(self):
@@ -150,8 +152,9 @@ class UserMemoryIndex:
         self._inserts_since_relearn: int = 0
         self.logger=logger or logging.getLogger('bot.default')
         self._mut=threading.RLock()
+        self._theme_revision=0
         self._cache_mtime=0.0
-        self._saver=AtomicSaver(os.path.join(self.cache_dir,'memory_cache.pkl'),self._snapshot,debounce=0.3,logger=self.logger,on_save=self._on_save_complete)
+        self._saver=AtomicSaver(os.path.join(self.cache_dir,'memory_cache.pkl'),self._snapshot,debounce=0.3,logger=self.logger,on_save=self._on_save_complete,on_request=self._mark_theme_change)
         self.load_cache()
     def _snapshot(self):
         with self._mut:
@@ -160,6 +163,15 @@ class UserMemoryIndex:
                 'memories': list(self.memories),
                 'user_memories': {k: list(v) for k, v in self.user_memories.items()}
             }
+    def _mark_theme_change(self):
+        with self._mut:
+            self._theme_revision+=1
+
+    def theme_source_revision(self):
+        """Observe external edits as well as additions and DMN posting mutations."""
+        with self._mut:
+            self._check_and_reload()
+            return self._theme_revision
     def clean_text(self,text):
         text=text.replace("<|endoftext|>","").replace("<|im_start|>","").replace("<|im_end|>","").lower()
         text=text.translate(str.maketrans(string.punctuation,' '*len(string.punctuation)))
@@ -216,6 +228,7 @@ class UserMemoryIndex:
             self.inverted_index=defaultdict(list,d.get('inverted_index',{}))
             self.memories=d.get('memories',[])
             self.user_memories=defaultdict(list,d.get('user_memories',{}))
+            self._theme_revision+=1
             self._cache_mtime=mtime
             self.logger.info(f"mem.reload.ok mtime={mtime}")
         except Exception as e:
@@ -247,6 +260,7 @@ class UserMemoryIndex:
             remapped=[remap[mid] for mid in pl if mid in remap]
             if remapped: new_idx[w]=remapped
         self.inverted_index=new_idx
+        self._mark_theme_change()
         self._relearn_stops()
     def clear_user_memories(self,user_id):
         with self._mut:
@@ -303,6 +317,7 @@ class UserMemoryIndex:
         g1=grams(t1); g2=grams(t2); inter=len(g1&g2); uni=len(g1|g2); return inter/uni if uni>0 else 0
     def save_cache(self):
         self.logger.info("mem.save.force")
+        self._mark_theme_change()
         self._saver.save_now()
     def _save_cache_sync(self):
         cf=os.path.join(self.cache_dir,'memory_cache.pkl'); tmp=cf+'.tmp'
@@ -324,6 +339,7 @@ class UserMemoryIndex:
                 self.inverted_index=defaultdict(list,d.get('inverted_index',{}))
                 self.memories=d.get('memories',[])
                 self.user_memories=defaultdict(list,d.get('user_memories',{}))
+                self._theme_revision+=1
                 if cleanup_orphans:
                     allm=set(); [allm.update(m) for m in self.user_memories.values()]
                     orph=[i for i,m in enumerate(self.memories) if i not in allm and m is not None]

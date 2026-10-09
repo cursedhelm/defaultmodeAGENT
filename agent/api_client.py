@@ -1,5 +1,4 @@
-import os, json, base64, asyncio, logging, mimetypes, atexit, queue, threading, time, inspect
-from collections import defaultdict
+import os, json, base64, asyncio, logging, mimetypes, time, inspect
 from io import BytesIO
 from datetime import datetime, timezone
 from typing import List, Tuple, Optional, Dict, Any
@@ -32,10 +31,6 @@ from api_schema import (
 
 # ───────────────────────────  constants & init  ────────────────────────────
 MAX_IMAGE_DIM = 640
-CONSOLE_PREVIEW_CHARS = 256000
-API_LOG_QUEUE_SIZE = 2048
-API_LOG_BATCH_SIZE = 64
-API_LOG_FLUSH_INTERVAL = 0.5
 color_init(autoreset=True)
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -43,18 +38,15 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 def _console_preview(label: str, text: str | None, color: str) -> None:
     text = text or ""
-    suffix = ""
-    if len(text) > CONSOLE_PREVIEW_CHARS:
-        suffix = f"\n... omitted {len(text) - CONSOLE_PREVIEW_CHARS} chars ..."
-        text = text[:CONSOLE_PREVIEW_CHARS]
-    print(color + f"{label} ({len(text)} chars shown){suffix}\n{text}")
+    print(color + f"{label} ({len(text)} chars)\n{text}")
 
 class APIState(BaseModel):
     api_type:   str | None = None
     api_base:   str | None = None
     api_key:    str | None = None
     model_name: str | None = None
-    api_log_path: str = "api_calls.jsonl"
+    bot_id: str = "default"
+    log_db_path: str = ""
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     top_p:       float = Field(0.9, gt=0.0, le=1.0)
     frequency_penalty: float = Field(0.8, ge=-2.0, le=2.0)
@@ -404,122 +396,24 @@ def prepare_multimodal_content(user_content: str, image_paths: List[str], audio_
 def prepare_image_content(user_content: str, image_paths: List[str], api_type: str) -> Tuple[object, list]:
     return prepare_multimodal_content(user_content, image_paths, [], api_type)
 
-class _BatchedJsonlWriter:
-    """Bounded off-thread JSONL writer used only by this API client module."""
-
-    def __init__(self, *, queue_size: int = API_LOG_QUEUE_SIZE,
-                 batch_size: int = API_LOG_BATCH_SIZE,
-                 flush_interval: float = API_LOG_FLUSH_INTERVAL):
-        self._queue = queue.Queue(maxsize=queue_size)
-        self._batch_size = max(1, batch_size)
-        self._flush_interval = max(0.01, flush_interval)
-        self._stop = threading.Event()
-        self._state_lock = threading.Lock()
-        self._closed = False
-        self._dropped = 0
-        self._reported_drops = 0
-        self._thread = threading.Thread(
-            target=self._run,
-            name="api.log.writer",
-            daemon=True,
-        )
-        self._thread.start()
-
-    @property
-    def dropped_records(self) -> int:
-        with self._state_lock:
-            return self._dropped
-
-    def submit(self, data: dict, path: str) -> bool:
-        """Enqueue one shallow-copied record without waiting for disk I/O."""
-        with self._state_lock:
-            if self._closed:
-                return False
-            try:
-                self._queue.put_nowait((os.fspath(path), dict(data)))
-                return True
-            except queue.Full:
-                self._dropped += 1
-                return False
-
-    def _write_batch(self, batch) -> None:
-        lines_by_path = defaultdict(list)
-        for path, data in batch:
-            lines_by_path[path].append(json.dumps(data, ensure_ascii=False))
-        for path, lines in lines_by_path.items():
-            with open(path, "a", encoding="utf-8") as f:
-                f.write("\n".join(lines))
-                f.write("\n")
-
-    def _report_drops(self) -> None:
-        dropped = self.dropped_records
-        if dropped != self._reported_drops:
-            logging.warning("API log queue full; dropped %d record(s)", dropped)
-            self._reported_drops = dropped
-
-    def _run(self) -> None:
-        while not self._stop.is_set() or not self._queue.empty():
-            try:
-                first = self._queue.get(timeout=self._flush_interval)
-            except queue.Empty:
-                self._report_drops()
-                continue
-
-            batch = [first]
-            deadline = time.monotonic() + self._flush_interval
-            while len(batch) < self._batch_size:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                try:
-                    if self._stop.is_set():
-                        batch.append(self._queue.get_nowait())
-                    else:
-                        batch.append(self._queue.get(timeout=remaining))
-                except queue.Empty:
-                    break
-
-            try:
-                self._write_batch(batch)
-            except Exception:
-                logging.exception("Failed to write API log batch")
-            finally:
-                for _ in batch:
-                    self._queue.task_done()
-            self._report_drops()
-
-    def shutdown(self, timeout: float = 5.0) -> None:
-        with self._state_lock:
-            if self._closed:
-                return
-            self._closed = True
-        self._stop.set()
-        self._thread.join(timeout=timeout)
-
-
-_api_log_writer = None
-_api_log_writer_lock = threading.Lock()
-
-
-def _get_api_log_writer() -> _BatchedJsonlWriter:
-    global _api_log_writer
-    if _api_log_writer is None:
-        with _api_log_writer_lock:
-            if _api_log_writer is None:
-                _api_log_writer = _BatchedJsonlWriter()
-                atexit.register(_api_log_writer.shutdown)
-    return _api_log_writer
-
-
 def shutdown_api_logger(timeout: float = 5.0) -> None:
-    """Drain queued API logs and stop this module's private writer."""
-    if _api_log_writer is not None:
-        _api_log_writer.shutdown(timeout=timeout)
+    """Flush this agent's SQL records; shared writer closes on process exit."""
+    from log_store import get_store
+    from bot_config import config
+    if config.logging.enable_sql:
+        get_store(api.bot_id, api.log_db_path or None).flush()
 
 
-def log_to_jsonl(data: dict, path: str | None = None) -> None:
-    """Queue an API log record; JSON serialization and file I/O stay off-thread."""
-    _get_api_log_writer().submit(data, path or api.api_log_path)
+def log_api_record(data: dict):
+    from log_store import get_store
+    from bot_config import config
+    if not config.logging.enable_sql:
+        from concurrent.futures import Future
+        future = Future()
+        future.set_result(None)
+        return future
+    return get_store(api.bot_id, api.log_db_path or None).submit(data, source="api")
+
 
 def get_api_config(api_type: str, model_override: str | None = None) -> ProviderConfig:
     if api_type == "ollama":
@@ -581,10 +475,9 @@ def initialize_api_client(args):
     api.model_name = cfg.model_name
     api.api_base   = cfg.api_base
     api.api_key    = cfg.api_key
-    api.api_log_path = os.fspath(
-        getattr(args, "api_log_path", None)
-        or os.getenv("API_LOG_PATH", "api_calls.jsonl")
-    )
+    from log_store import database_path
+    api.bot_id = getattr(args, "bot_name", None) or "default"
+    api.log_db_path = str(database_path(api.bot_id))
     _load_stateful_provider_defaults(api.api_type)
     if api.api_type == "openai": openai.api_key = api.api_key
     logging.info("Initialized API client (%s, model=%s)", api.api_type, api.model_name)
@@ -1228,6 +1121,8 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
         except Exception: pass
 
     _console_preview("System prompt", system_prompt, Fore.LIGHTMAGENTA_EX)
+    if supplemental_system_context:
+        _console_preview("Supplemental system context", supplemental_system_context, Fore.LIGHTMAGENTA_EX)
     _console_preview("User content", user_content, Fore.LIGHTCYAN_EX)
 
     prepared_user_content, dims = prepare_multimodal_content(
@@ -1308,7 +1203,20 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
 
         raise ValueError(provider)
 
-    result = await retry_api_call(dispatch)
+    started_at = datetime.now(timezone.utc).isoformat()
+    started_clock = time.perf_counter()
+    try:
+        result = await retry_api_call(dispatch)
+    except Exception as error:
+        await asyncio.wrap_future(log_api_record({
+            "timestamp": datetime.now(timezone.utc).isoformat(), "api_type": provider,
+            "model": model, "status": "failed", "started_at": started_at,
+            "duration_ms": (time.perf_counter() - started_clock) * 1000,
+            "error_type": type(error).__name__, "error": str(error),
+            "system_prompt": system_prompt, "supplemental_system_context": supplemental_system_context,
+            "user_content": user_content,
+        }))
+        raise
     result.provider_metadata["capture_reasoning"] = options.reasoning.capture
     response = result.as_agent_text(capture_reasoning=options.reasoning.capture)
     _console_preview("Response", response, Fore.MAGENTA)
@@ -1327,14 +1235,21 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
         if (image_paths or audio_paths or media_parts)
         else user_content
     )
-    log_to_jsonl({
+    await asyncio.wrap_future(log_api_record({
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "conversation_id": conversation_id,
+        "started_at": started_at,
+        "duration_ms": (time.perf_counter() - started_clock) * 1000,
+        "sampling": sampling.model_dump(mode="json"),
+        "media": ([{"kind": "image", "source_uri": str(p), "capture_status": "ephemeral"} for p in image_paths or []]
+                  + [{"kind": "audio", "source_uri": str(p), "capture_status": "ephemeral"} for p in audio_paths or []]
+                  + [{"kind": m.type, "source_uri": m.path, "mime_type": m.mime_type, "capture_status": "ephemeral"}
+                     for m in _normalise_media_parts(user_content, [], [], media_parts) if m.path]),
         "api_type": provider,
         "model": model,
         "system_prompt": system_prompt,
         "supplemental_system_context": supplemental_system_context,
-        "user_content": logged_user_content,
+        "user_content": user_content,
         "ai_output": response,
         "is_image": bool(image_paths),
         "is_audio": bool(audio_paths),
@@ -1344,7 +1259,7 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
         "output_tokens": output_tok,
         "total_tokens": input_tok + output_tok,
         "provider_response": result.model_dump(mode="json"),
-    })
+    }))
     return result
 
 

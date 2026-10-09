@@ -76,6 +76,15 @@ class SpikePrompts(BaseModel):
 PROMPTS = SpikePrompts()
 
 
+def channel_location(channel) -> str:
+    """Discord DMs are messageable surfaces without a name or guild."""
+    if isinstance(channel, discord.TextChannel):
+        return PROMPTS.location_channel.format(
+            channel_name=channel.name, guild_name=channel.guild.name,
+        )
+    return PROMPTS.location_dm
+
+
 class SpikeToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -214,7 +223,7 @@ class SpikeProcessor:
             ch = self.bot.get_channel(cid)
             if ch and isinstance(ch, (discord.TextChannel, discord.DMChannel)):
                 surfaces.append(Surface(channel=ch, last_engaged=ts))
-                print(f"  OK    channel_id={cid}  name=#{ch.name}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}")
+                print(f"  OK    channel_id={cid}  location={channel_location(ch)}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}")
             else:
                 print(f"  MISS  channel_id={cid}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}  (bot.get_channel returned {ch!r})")
         surfaces.sort(key=lambda s: s.last_engaged, reverse=True)
@@ -349,7 +358,7 @@ class SpikeProcessor:
 
         # theme resonance scoring
         theme_score = 0.0
-        themes = get_current_themes(self.memory_index)
+        themes = await asyncio.to_thread(get_current_themes, self.memory_index)
         if themes:
             combined = f"{content} {compressed}".lower()
             hits = sum(1 for t in themes if t.lower() in combined)
@@ -597,10 +606,7 @@ class SpikeProcessor:
         surface_lines = []
         for surface in surfaces:
             channel = surface.channel
-            if isinstance(channel, discord.TextChannel):
-                label = f"#{channel.name} in {channel.guild.name}"
-            else:
-                label = "DM"
+            label = channel_location(channel)
             surface_lines.append(
                 f"- channel_id={channel.id}; location={label}; resonance={surface.score:.3f}\n"
                 f"  {truncate_middle(surface.compressed, max_tokens=240)}"
@@ -825,7 +831,7 @@ class SpikeProcessor:
         )
         surface_context = "\n\n".join(surface_lines) or "No recent channel met the outreach threshold."
         related_context = "\n".join(related_lines) or "No directly messageable related user was resolved."
-        themes = format_themes_for_prompt(self.memory_index, source_user_id, mode="sections")
+        themes = await asyncio.to_thread(format_themes_for_prompt, self.memory_index, source_user_id, mode="sections")
         selection_prompt = self.action_prompt_formats["spike_action_selection"].format(
             source_user=source_name,
             memory=self._temporalize(orphaned_memory),
@@ -976,8 +982,8 @@ class SpikeProcessor:
             if event.grounded else
             "no independent grounding was established; this reflection must not rescue the source by itself"
         )
-        themes = format_themes_for_prompt(
-            self.memory_index, event.source_user_id, mode="sections"
+        themes = await asyncio.to_thread(
+            format_themes_for_prompt, self.memory_index, event.source_user_id, mode="sections"
         )
         prompt = self.action_prompt_formats["spike_action_reflection"].format(
             memory=self._temporalize(event.source_memory),
@@ -1059,7 +1065,8 @@ class SpikeProcessor:
         history_msgs, reactions_map = history_result
 
         # Process history into formatted context (temporal timestamps, reactions, bot msgs visible)
-        simple_ctx, formatted_msgs = process_history_dual(
+        simple_ctx, formatted_msgs = await asyncio.to_thread(
+            process_history_dual,
             history_msgs, reactions_map, self.temporal_parser,
             bot_config.conversation.truncation_length
         )
@@ -1225,10 +1232,7 @@ class SpikeProcessor:
         conversation_context: str,
         now: datetime
     ) -> SpikePromptState:
-        if isinstance(channel, discord.TextChannel):
-            location = PROMPTS.location_channel.format(channel_name=channel.name, guild_name=channel.guild.name)
-        else:
-            location = PROMPTS.location_dm
+        location = channel_location(channel)
         timestamp = now.strftime("%H:%M [%d/%m/%y]")
         return SpikePromptState(
             location=location,
