@@ -539,6 +539,9 @@ def setup_bot(prompt_path=None, bot_id=None):
     bot.logger = BotLogger(bot_id if bot_id else "default")
     # Create base cache directory for this bot
     bot_cache_dir = bot_id if bot_id else "default"
+    from pathlib import Path
+    from runtime_lease import RuntimeLease
+    bot.runtime_lease = RuntimeLease(Path('cache') / bot_cache_dir / 'runtime.lock')
     # Initialize with specific cache types under the bot's directory
     memory_index = UserMemoryIndex(f'{bot_cache_dir}/memory_index', logger=bot.logger)
     repo_index = RepoIndex(bot_id)
@@ -1570,7 +1573,7 @@ if __name__ == "__main__":
     bot.update_api_top_p = private_api.update_api_top_p
     if config.todo.enabled:
         bot.todo_service = create_todo_service(
-            config.todo, private_api.get_embeddings, bot.logger
+            config.todo, private_api.get_embeddings, bot.logger, embedding_config=config.embedding
         )
         if config.todo.import_directory:
             migration_result = asyncio.run(
@@ -1583,7 +1586,7 @@ if __name__ == "__main__":
     if config.bookshelf.enabled:
         bot.bookshelf_service = create_bookshelf_service(
             bot.cache.get_cache_dir('bookshelf'), config.bookshelf,
-            private_api.get_embeddings, bot.logger,
+            private_api.get_embeddings, bot.logger, embedding_config=config.embedding,
         )
     # Initialize DMN processor after API client is attached
     bot.dmn_processor = DMNProcessor(
@@ -1654,4 +1657,7 @@ if __name__ == "__main__":
             bot._viz_live_server.stop()
         api_worker.shutdown()
         private_api.shutdown_api_logger()
+        bot.memory_index.close()
+        bot.spike_processor._saver.close()
         bot.logger.flush()
+        bot.runtime_lease.close()

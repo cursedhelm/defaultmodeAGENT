@@ -102,11 +102,13 @@ def write_record(connection, bot_id, data, source):
             provider = {}
         usage = provider.get('usage') or {}
         sampling = data.get('sampling') or {}
+        effective = (provider.get('provider_metadata') or {}).get('effective_parameters')
+        applied_sampling = effective if isinstance(effective, dict) else sampling
         _insert(connection, 'log_api_calls', dict(request_id=request_id, event_id=event_id, bot_id=bot_id,
             conversation_id=str(data['conversation_id']) if data.get('conversation_id') is not None else None,
             provider=data.get('api_type', 'unknown'), model=data.get('model') or 'unknown',
             status=data.get('status', 'succeeded'), started_at_utc=data.get('started_at'), ended_at_utc=timestamp,
-            duration_ms=data.get('duration_ms'), temperature=sampling.get('temperature'), top_p=sampling.get('top_p'),
+            duration_ms=data.get('duration_ms'), temperature=applied_sampling.get('temperature'), top_p=applied_sampling.get('top_p'),
             sampling_json=_json(sampling), estimated_input_tokens=data.get('input_tokens'),
             estimated_output_tokens=data.get('output_tokens'), provider_input_tokens=usage.get('input_tokens'),
             provider_output_tokens=usage.get('output_tokens'), provider_total_tokens=usage.get('total_tokens'),

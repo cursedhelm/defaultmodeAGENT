@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,25 @@ class BookshelfRepository:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
+
+    def set_embedding_state(self, book_id, status, error=None):
+        with self._lock, self._connect() as connection:
+            row = connection.execute('SELECT metadata_json FROM books WHERE id=?', (book_id,)).fetchone()
+            if row:
+                metadata = json.loads(row['metadata_json'])
+                metadata.update(embedding_status=status, embedding_error=error)
+                connection.execute('UPDATE books SET metadata_json=?, updated_at=? WHERE id=?',
+                                   (json.dumps(metadata), _now(), book_id))
+
+    def embedding_ready(self, book_id, profile):
+        """Read current-profile completeness without loading any vector JSON."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute('''SELECT COUNT(DISTINCT p.chunk_id) AS indexed,
+                (SELECT COUNT(*) FROM book_chunks WHERE book_id=?) AS total
+                FROM passage_embeddings p JOIN book_chunks c ON c.id=p.chunk_id
+                WHERE c.book_id=? AND p.provider=? AND p.model=? AND p.version=?''',
+                (book_id, book_id, *profile)).fetchone()
+        return bool(row['total']) and row['indexed'] == row['total']
 
     def _initialize(self) -> None:
         schema = """
@@ -89,6 +109,16 @@ class BookshelfRepository:
             updated_at TEXT NOT NULL,
             completed_at TEXT,
             PRIMARY KEY(reader_id, book_id)
+        );
+        CREATE TABLE IF NOT EXISTS passage_embeddings (
+            chunk_id TEXT NOT NULL REFERENCES book_chunks(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL, model TEXT NOT NULL, version TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+            start_char INTEGER NOT NULL CHECK(start_char >= 0),
+            end_char INTEGER NOT NULL CHECK(end_char > start_char),
+            dimensions INTEGER NOT NULL CHECK(dimensions > 0),
+            vector_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            PRIMARY KEY(chunk_id, provider, model, version, ordinal)
         );
         CREATE TABLE IF NOT EXISTS reader_current (
             reader_id TEXT PRIMARY KEY,
@@ -217,6 +247,7 @@ class BookshelfRepository:
         assets: list[BookAsset],
         embedding_profile: tuple[str, str, str] | None = None,
         embeddings: list[list[float]] | None = None,
+        passage_embeddings: dict | None = None,
     ) -> None:
         if embeddings is not None and len(embeddings) != len(chunks):
             raise ValueError("one embedding is required for every chunk")
@@ -248,6 +279,10 @@ class BookshelfRepository:
                       json.dumps(vector), _now())
                      for chunk, vector in zip(chunks, embeddings)],
                 )
+            if passage_embeddings is not None:
+                if set(passage_embeddings) != {chunk.id for chunk in chunks} or not embedding_profile:
+                    raise ValueError('Passage embeddings must cover every reading chunk')
+                self._write_passages(connection, embedding_profile, passage_embeddings)
             connection.execute(
                 """UPDATE books SET title=?, author=?, markdown_path=?, status='ready',
                    error=NULL, chunk_count=?, metadata_json=?, updated_at=? WHERE id=?""",
@@ -277,6 +312,54 @@ class BookshelfRepository:
                 result.extend(self._chunk(row) for row in rows)
         return result
 
+    def _write_passages(self, connection, profile, values):
+        provider, model, version = profile
+        dimensions = None
+        for chunk_id, passages in values.items():
+            row = connection.execute('SELECT text FROM book_chunks WHERE id=?', (chunk_id,)).fetchone()
+            if row is None or not passages:
+                raise ValueError('Passage embeddings require an existing reading chunk')
+            cursor = 0
+            records = []
+            for ordinal, passage in enumerate(passages):
+                vector = passage['vector']
+                if (passage['ordinal'] != ordinal or passage['start_char'] != cursor
+                    or not cursor < passage['end_char'] <= len(row['text'])):
+                    raise ValueError('Embedding passage ranges must cover source text in order')
+                if not vector or any(not math.isfinite(value) for value in vector):
+                    raise ValueError('Invalid passage embedding')
+                dimensions = dimensions or len(vector)
+                if len(vector) != dimensions:
+                    raise ValueError('Passage vector dimensions do not match')
+                cursor = passage['end_char']
+                records.append((chunk_id, provider, model, version, ordinal, passage['start_char'],
+                    cursor, len(vector), json.dumps(vector), _now()))
+            if cursor != len(row['text']):
+                raise ValueError('Embedding passages must cover the full reading chunk')
+            connection.execute('DELETE FROM passage_embeddings WHERE chunk_id=? AND provider=? AND model=? AND version=?',
+                (chunk_id, provider, model, version))
+            connection.executemany('INSERT INTO passage_embeddings VALUES(?,?,?,?,?,?,?,?,?,?)', records)
+
+    def put_passage_embeddings(self, profile, values):
+        with self._lock, self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            self._write_passages(connection, profile, values)
+
+    def get_passage_embeddings(self, chunk_ids, provider, model, version):
+        result = {}
+        with self._lock, self._connect() as connection:
+            for offset in range(0, len(chunk_ids), 800):
+                batch = chunk_ids[offset:offset + 800]
+                placeholders = ','.join('?' for _ in batch)
+                rows = connection.execute(f'''SELECT chunk_id,ordinal,start_char,end_char,vector_json
+                    FROM passage_embeddings WHERE chunk_id IN ({placeholders})
+                    AND provider=? AND model=? AND version=? ORDER BY chunk_id,ordinal''',
+                    (*batch, provider, model, version)).fetchall()
+                for row in rows:
+                    result.setdefault(row['chunk_id'], []).append({'ordinal': row['ordinal'],
+                        'start_char': row['start_char'], 'end_char': row['end_char'], 'vector': json.loads(row['vector_json'])})
+        return result
+
     def get_chunk(self, book_id: str, ordinal: int) -> BookChunk | None:
         with self._lock, self._connect() as connection:
             row = connection.execute(
@@ -303,11 +386,12 @@ class BookshelfRepository:
         book: BookRecord,
         chunks: list[BookChunk],
         embedding_profile: tuple[str, str, str],
-        embeddings: list[list[float]],
+        embeddings: list[list[float]] | None,
+        passage_embeddings: dict | None = None,
     ) -> None:
         """Replace derived chunk text/vectors without disturbing reader state."""
 
-        if len(chunks) != len(embeddings):
+        if embeddings is not None and len(chunks) != len(embeddings):
             raise ValueError("one embedding is required for every upgraded chunk")
         provider, model, version = embedding_profile
         with self._lock, self._connect() as connection:
@@ -319,6 +403,9 @@ class BookshelfRepository:
             }
             if existing_ids != {chunk.id for chunk in chunks}:
                 raise ValueError("in-place EPUB upgrade cannot change stable chunk IDs")
+            # These offsets refer to derived text, so old passage profiles become stale.
+            connection.execute('DELETE FROM passage_embeddings WHERE chunk_id IN (SELECT id FROM book_chunks WHERE book_id=?)',
+                (book.id,))
             connection.executemany(
                 """UPDATE book_chunks SET text=?, locator=?, heading=?, media_json=?
                    WHERE id=? AND book_id=?""",
@@ -332,8 +419,12 @@ class BookshelfRepository:
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 [(chunk.id, provider, model, version, len(vector),
                   json.dumps(vector), _now())
-                 for chunk, vector in zip(chunks, embeddings)],
+                 for chunk, vector in zip(chunks, embeddings or [])],
             )
+            if passage_embeddings is not None:
+                if set(passage_embeddings) != existing_ids:
+                    raise ValueError('Passage embeddings must cover upgraded reading chunks')
+                self._write_passages(connection, embedding_profile, passage_embeddings)
             connection.execute(
                 """UPDATE books SET metadata_json=?, updated_at=? WHERE id=?""",
                 (json.dumps(book.metadata, ensure_ascii=False), _now(), book.id),

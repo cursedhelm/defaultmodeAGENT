@@ -4,6 +4,7 @@ import copy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
@@ -132,6 +133,105 @@ def test_openai_reasoning_models_omit_unsupported_sampling_fields(monkeypatch):
     assert request["reasoning_effort"] == "medium"
     for unsupported in ("max_tokens", "temperature", "top_p", "frequency_penalty", "presence_penalty"):
         assert unsupported not in request
+
+
+@pytest.mark.parametrize('model,effort,sampling_supported', [
+    ('gpt-4.1-mini', None, True),
+    ('gpt-5', 'minimal', False),
+    ('gpt-5-mini-2025-08-07', 'minimal', False),
+    ('gpt-5-nano', 'minimal', False),
+    ('gpt-5.1', 'none', True),
+    ('gpt-5.2-2025-12-11', 'none', True),
+    ('gpt-5.4-mini', 'none', True),
+    ('gpt-5.5', 'none', True),
+    ('gpt-5.6-sol', 'none', True),
+    ('gpt-6-sol', 'none', True),
+    ('gpt-6-luna', 'none', True),
+    ('gpt-6-astra', 'low', False),
+    ('gpt-6.1-sol', 'low', False),
+    ('o1', 'low', False),
+    ('o3', 'low', False),
+    ('o4-mini', 'low', False),
+])
+def test_openai_defaults_minimize_reasoning_and_log_applied_controls(monkeypatch, model, effort, sampling_supported):
+    capture = {}
+    monkeypatch.setattr(api_client.openai, 'AsyncOpenAI',
+        lambda **kwargs: FakeOpenAIClient(openai_response(model=model), capture, **kwargs))
+    result, _ = run(api_client._openai_compat_chat(
+        provider='openai', base_url=None, api_key='key', model=model,
+        msgs=[{'role': 'user', 'content': 'hello'}],
+        sampling=SamplingConfig(temperature=1.3, top_p=0.7, top_k=20),
+        options=ProviderOptions(), tools=None, tool_choice=None))
+    request = capture['request']
+    assert request.get('reasoning_effort') == effort
+    assert ('temperature' in request) == sampling_supported
+    assert ('top_p' in request) == sampling_supported
+    if sampling_supported:
+        assert request['temperature'] == 1.3
+        assert request['top_p'] == 0.7
+    assert ('frequency_penalty' in request) == (model == 'gpt-4.1-mini')
+    effective = result.provider_metadata['effective_parameters']
+    assert effective.get('reasoning_effort') == effort
+    assert ('temperature' in effective) == sampling_supported
+    assert 'top_k' in result.provider_metadata['omitted_sampling_parameters']
+
+
+def test_openai_effort_policy_validates_and_disabling_takes_precedence():
+    disabled = ProviderOptions(reasoning={'enabled': False, 'effort': 'high'})
+    assert api_client._openai_effective_effort('gpt-5.2', disabled) == 'none'
+    assert api_client._openai_effective_effort('gpt-6-astra', disabled) == 'low'
+    assert api_client._openai_effective_effort('gpt-5-pro', disabled) == 'high'
+    assert api_client._openai_effective_effort('gpt-5.2-pro', disabled) == 'medium'
+    assert api_client._openai_effective_effort('gpt-5.3-codex', disabled) == 'low'
+    with pytest.raises(ValueError, match='Unsupported reasoning effort'):
+        api_client._openai_effective_effort('gpt-5.1', ProviderOptions(reasoning={'effort': 'xhigh'}))
+    with pytest.raises(ValueError, match='does not expose'):
+        api_client._openai_effective_effort('gpt-4.1-mini', ProviderOptions(reasoning={'effort': 'low'}))
+    with pytest.raises(ValueError, match='typed OpenAI controls'):
+        api_client._validate_openai_extensions(ProviderOptions(extra_body={'temperature': 1.0}))
+
+
+@pytest.mark.parametrize('model,effort', [('gpt-6-astra', 'low'), ('gpt-5.2-pro', 'medium'),
+    ('gpt-5.6-sol', 'none'), ('gpt-5', 'minimal'), ('o3', 'low')])
+def test_openai_responses_routing_and_default_effort(monkeypatch, model, effort):
+    capture = {}
+    class Client:
+        def __init__(self, **kwargs):
+            async def create(**request):
+                capture.update(request)
+                return SimpleNamespace(id='response', model=model, status='completed', usage=None,
+                    incomplete_details=None, output=[SimpleNamespace(type='message',
+                    content=[SimpleNamespace(type='output_text', text='answer')])])
+            self.responses = SimpleNamespace(create=create)
+    monkeypatch.setattr(api_client.openai, 'AsyncOpenAI', Client)
+    monkeypatch.setattr(api_client, 'log_api_record', completed_log)
+    monkeypatch.setattr(api_client, 'api', api_client.APIState(api_type='openai', model_name=model, api_key='key'))
+    tools = [] if 'pro' in model else [ToolSpec(name='noop', description='No-op', parameters={'type': 'object', 'properties': {}})]
+    result = run(api_client.call_api_detailed(user_content='hello', tools=tools))
+    assert capture['reasoning']['effort'] == effort
+    assert 'summary' not in capture['reasoning']
+    assert ('temperature' in capture) == (effort == 'none')
+    assert result.provider_metadata['endpoint'] == 'responses'
+    assert result.provider_metadata['effective_parameters']['reasoning']['effort'] == effort
+
+
+def test_api_log_columns_record_applied_sampling_and_preserve_requested_values(tmp_path):
+    import json
+    from contextlib import closing
+    from log_store import SQLLogStore
+    from log_database import connect
+    store = SQLLogStore(tmp_path / 'b.db', 'b')
+    requested = {'temperature': 1.4, 'top_p': 0.9}
+    for effective in ({'reasoning_effort': 'low'}, {'temperature': 1.4, 'top_p': 0.9}):
+        store.submit({'api_type': 'openai', 'model': 'test', 'sampling': requested,
+                      'provider_response': {'provider_metadata': {'effective_parameters': effective}}}, source='api')
+    store.shutdown()
+    with closing(connect(store.path)) as connection:
+        rows = connection.execute('SELECT * FROM log_api_calls ORDER BY rowid').fetchall()
+        assert rows[0]['temperature'] is None and rows[0]['top_p'] is None
+        assert rows[1]['temperature'] == 1.4 and rows[1]['top_p'] == 0.9
+        assert json.loads(rows[0]['sampling_json']) == requested
+        assert json.loads(rows[0]['provider_metadata_json'])['effective_parameters'] == {'reasoning_effort': 'low'}
 
 
 def test_openai_tool_loop_handles_async_runtime_and_preserves_protocol(monkeypatch):
@@ -373,7 +473,7 @@ def test_openai_responses_keeps_dynamic_sampling_at_none_effort(monkeypatch):
     ))
 
     assert result.content == "done"
-    assert capture["reasoning"] == {"effort": "none", "summary": "auto"}
+    assert capture["reasoning"] == {"effort": "none"}
     assert capture["temperature"] == 1.2
     assert capture["top_p"] == 0.72
 
@@ -612,6 +712,9 @@ def test_vllm_embeddings_use_configured_openai_compatible_endpoint(monkeypatch):
             capture["client"] = kwargs
             self.embeddings = FakeEmbeddings()
 
+        async def close(self):
+            capture['closed'] = True
+
     monkeypatch.setattr(api_client.openai, "AsyncOpenAI", FakeClient)
     try:
         vectors = run(api_client.get_embeddings(["first", "second"], provider="vllm"))
@@ -620,6 +723,7 @@ def test_vllm_embeddings_use_configured_openai_compatible_endpoint(monkeypatch):
             setattr(api_client.api, name, value)
 
     assert capture["client"]["base_url"] == "http://localhost:4000/v1"
+    assert capture['closed'] is True
     assert capture["request"] == {"model": "embed-model", "input": ["first", "second"]}
     assert vectors == [[1.0, 2.0], [3.0, 4.0]]
 

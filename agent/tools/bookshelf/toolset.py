@@ -46,10 +46,15 @@ def build_bookshelf_tool_bundle(
     files = attachments or {}
 
     def public_book(book) -> dict[str, Any]:
+        vector_status = None
+        if book.status == 'ready':
+            vector_status = 'ready' if service.repository.embedding_ready(book.id, service.embedding_profile) else 'pending'
         return {
             "id": book.id, "title": book.title, "author": book.author,
             "format": book.source_format, "status": book.status,
             "chunk_count": book.chunk_count, "error": book.error,
+            "embedding_status": vector_status,
+            "embedding_error": book.metadata.get('embedding_error') if vector_status == 'pending' else None,
         }
 
     async def bookshelf_status(arguments: dict):

@@ -25,12 +25,12 @@ class LogConfig(BaseModel):
 
 class APIConfig(BaseModel):
     """API authentication and endpoint configurations"""
-    discord_token: str = Field(default=os.getenv('DISCORD_TOKEN'))
-    github_token: str = Field(default=os.getenv('GITHUB_TOKEN'))
-    github_repo: str = Field(default=os.getenv('GITHUB_REPO'))
-    notion_api_key: str = Field(default=os.getenv('NOTION_API_KEY'))
+    discord_token: str | None = Field(default=os.getenv('DISCORD_TOKEN'))
+    github_token: str | None = Field(default=os.getenv('GITHUB_TOKEN'))
+    github_repo: str | None = Field(default=os.getenv('GITHUB_REPO'))
+    notion_api_key: str | None = Field(default=os.getenv('NOTION_API_KEY'))
     ollama_api_base: str = Field(default=os.getenv('OLLAMA_API_BASE', 'http://localhost:11434'))
-    ollama_model: str = Field(default=os.getenv('OLLAMA_MODEL'))
+    ollama_model: str | None = Field(default=os.getenv('OLLAMA_MODEL'))
 
 
 class FileConfig(BaseModel):
@@ -144,8 +144,8 @@ class DMNConfig(BaseModel):
     similarity_threshold: float = Field(default=0.5, description="Minimum similarity score for memory relevance")
 
     # DMN-specific API settings
-    dmn_api_type: str = Field(default=None, description="API type for DMN processor (ollama, openai, anthropic, etc.)")
-    dmn_model: str = Field(default=None, description="Model name for DMN processor")
+    dmn_api_type: str | None = Field(default=None, description="API type for DMN processor (ollama, openai, anthropic, etc.)")
+    dmn_model: str | None = Field(default=None, description="Model name for DMN processor")
 
     # Chronomic distillation mode (replaces LLM call with chronomic_filter)
     use_chronpression: bool = Field(default=False, description="Use chronomic compression instead of LLM for DMN thought distillation")
@@ -218,8 +218,18 @@ class EmbeddingConfig(BaseModel):
     provider: str = Field( default='ollama', description="Provider for embedding service" )
     model: str = Field( default='all-minilm', description="Specific model for embeddings" )
     api_base: str = Field( default='http://localhost:11434', description="Base URL for Ollama API" )
-    max_embed_tokens: int = Field(default=160, description="Maximum tokens per embedding request")
-    dimensions: int = Field( default=384, description="Expected embedding dimensions" )
+    max_embed_tokens: int = Field(default=160, ge=8, description="Maximum tokens per embedding request")
+    passage_tokens: int = Field(default=384, ge=32, description="Small bookshelf embedding passages within larger reading chunks")
+    dimensions: int | None = Field(default=384, ge=1, description="Expected vector dimensions; null discovers them automatically")
+    enabled: bool = Field(default=False, description="Use this profile for recall, bookshelf, and shared todo embeddings")
+    hf_repo: str = Field(default='unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL', description="Hugging Face model for llama serve")
+    executable: str = Field(default='llama', description="llama.cpp launcher executable")
+    batch_items: int = Field(default=16, ge=1, le=512)
+    batch_tokens: int = Field(default=2048, ge=8)
+    max_work_passages: int = Field(default=256, ge=1)
+    cache_vectors: int = Field(default=5000, ge=1)
+    queue_limit: int = Field(default=32, ge=1)
+    queue_timeout: float = Field(default=30, gt=0)
 
 class HippocampusConfig(BaseModel):
     """Pydantic model for Hippocampus configuration - provides vector embeddings for downstream search."""
@@ -234,6 +244,9 @@ class TodoConfig(BaseModel):
     max_items: int = Field(default=int(os.getenv('TODO_MAX_ITEMS', '5')), ge=1, le=100)
     embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default=os.getenv('TODO_EMBED_PROVIDER', 'ollama'))
     embedding_model: str = Field(default=os.getenv('TODO_EMBED_MODEL', 'all-minilm:latest'), min_length=1)
+    embedding_api_base: str | None = None
+    embedding_revision: str | None = None
+    embedding_profile_explicit: bool = False
     max_embed_tokens: int = Field(default=int(os.getenv('TODO_MAX_EMBED_TOKENS', '256')), ge=8)
     semantic_remove_threshold: float = Field(default=float(os.getenv('TODO_REMOVE_THRESHOLD', '0.55')), ge=-1.0, le=1.0)
     semantic_ambiguity_margin: float = Field(default=float(os.getenv('TODO_AMBIGUITY_MARGIN', '0.05')), ge=0.0, le=2.0)
@@ -246,14 +259,19 @@ class BookshelfConfig(BaseModel):
     database_filename: str = Field(default=os.getenv('BOOKSHELF_DATABASE', 'bookshelf.sqlite3'), min_length=1)
     max_file_bytes: int = Field(default=int(os.getenv('BOOKSHELF_MAX_FILE_BYTES', str(100 * 1024 * 1024))), ge=1024)
     chunk_target_tokens: int = Field(default=int(os.getenv('BOOKSHELF_CHUNK_TOKENS', '1200')), ge=1024)
+    embedding_passage_tokens: int = Field(default=int(os.getenv('BOOKSHELF_EMBED_PASSAGE_TOKENS', '384')), ge=32,
+        description="Small embedding passages within full reading chunks")
     embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default=os.getenv('BOOKSHELF_EMBED_PROVIDER', 'ollama'))
     embedding_model: str = Field(default=os.getenv('BOOKSHELF_EMBED_MODEL', 'all-minilm:latest'), min_length=1)
+    embedding_api_base: str | None = None
+    embedding_revision: str | None = None
     max_embed_tokens: int = Field(default=int(os.getenv('BOOKSHELF_MAX_EMBED_TOKENS', '1200')), ge=8)
     embedding_batch_size: int = Field(default=int(os.getenv('BOOKSHELF_EMBED_BATCH_SIZE', '16')), ge=1, le=512)
     ingestion_stale_seconds: int = Field(default=int(os.getenv('BOOKSHELF_INGESTION_STALE_SECONDS', '3600')), ge=60)
     hybrid_blend: float = Field(default=float(os.getenv('BOOKSHELF_HYBRID_BLEND', '0.45')), ge=0.0, le=1.0)
     candidate_pool: int = Field(default=int(os.getenv('BOOKSHELF_CANDIDATE_POOL', '64')), ge=1)
     semantic_scan_limit: int = Field(default=int(os.getenv('BOOKSHELF_SEMANTIC_SCAN_LIMIT', '5000')), ge=1)
+    embedding_search_max_chunks: int = Field(default=8, ge=1, description="Maximum missing parent chunks warmed by a foreground search")
     max_media_per_chunk: int = Field(default=int(os.getenv('BOOKSHELF_MAX_MEDIA_PER_CHUNK', '4')), ge=0, le=32)
 
 
@@ -278,10 +296,10 @@ class ReadingConfig(BaseModel):
 
 class DiscordConfig(BaseModel):
     """Discord-specific configuration"""
-    channel_id: str = Field(default=os.getenv('DISCORD_CHANNEL_ID'))
+    channel_id: str | None = Field(default=os.getenv('DISCORD_CHANNEL_ID'))
     bot_manager_role: str = Field(default='Ally')
     sync_slash_commands: bool = Field(default=os.getenv('DISCORD_SYNC_SLASH_COMMANDS', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    slash_guild_id: str = Field(default=os.getenv('DISCORD_SLASH_GUILD_ID'))
+    slash_guild_id: str | None = Field(default=os.getenv('DISCORD_SLASH_GUILD_ID'))
     global_slash_commands: bool = Field(default=os.getenv('DISCORD_GLOBAL_SLASH_COMMANDS', 'false').lower() in ('1', 'true', 'yes', 'on'))
     
     system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
@@ -409,6 +427,15 @@ class PromptSchema(BaseModel):
     }
 
 
+class TUIConfig(BaseModel):
+    """Local room dispatch and managed media limits."""
+    max_chain_turns: int = Field(default=12, ge=1, le=100)
+    max_chain_depth: int = Field(default=8, ge=1, le=100)
+    max_pending_turns: int = Field(default=64, ge=1)
+    turn_timeout_seconds: int = Field(default=300, ge=1)
+    max_attachment_bytes: int = Field(default=100 * 1024 * 1024, ge=1)
+
+
 class BotConfig(BaseModel):
     """Main configuration container"""
     api: APIConfig = Field(default_factory=APIConfig)
@@ -425,9 +452,66 @@ class BotConfig(BaseModel):
     todo: TodoConfig = Field(default_factory=TodoConfig)
     bookshelf: BookshelfConfig = Field(default_factory=BookshelfConfig)
     reading: ReadingConfig = Field(default_factory=ReadingConfig)
+    tui: TUIConfig = Field(default_factory=TUIConfig)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
 
-# Create global config instance
-config = BotConfig()
+# Existing Discord processes use the default; local agent tasks use snapshots.
+from contextvars import ContextVar
+from contextlib import contextmanager
+
+_default_config = BotConfig()
+_task_config = ContextVar("agent_config", default=None)
+
+
+class _ConfigView:
+    def __getattr__(self, name):
+        return getattr(_task_config.get() or _default_config, name)
+
+    def __setattr__(self, name, value):
+        setattr(_task_config.get() or _default_config, name, value)
+
+
+config = _ConfigView()
+
+
+@contextmanager
+def config_scope(settings):
+    token = _task_config.set(settings)
+    try:
+        yield
+    finally:
+        _task_config.reset(token)
+
+
+def config_for_agent(bot_name):
+    """Validate overrides into an isolated snapshot without mutating defaults."""
+    import json
+    from pathlib import Path
+    values = _default_config.model_dump()
+    path = Path(_default_config.logging.base_log_dir) / bot_name / "config_overrides.json"
+    if path.exists():
+        for section, overrides in json.loads(path.read_text(encoding="utf-8")).items():
+            if section in values and isinstance(overrides, dict):
+                values[section].update(overrides)
+    settings = BotConfig.model_validate(values)
+    apply_embedding_profile(settings)
+    return settings
+
+
+def apply_embedding_profile(settings) -> None:
+    """An explicitly selected profile unifies embedding consumers, separate from chat."""
+    if not settings.embedding.enabled:
+        return
+    import hashlib, json
+    revision = hashlib.sha256(json.dumps(settings.embedding.model_dump(), sort_keys=True).encode()).hexdigest()[:16]
+    for section in (settings.todo, settings.bookshelf):
+        section.embedding_provider = settings.embedding.provider
+        section.embedding_model = settings.embedding.model
+        section.embedding_api_base = settings.embedding.api_base
+        section.embedding_revision = revision
+        section.max_embed_tokens = settings.embedding.max_embed_tokens
+    settings.todo.embedding_profile_explicit = True
+    settings.bookshelf.embedding_passage_tokens = settings.embedding.passage_tokens
 
 def apply_overrides(bot_name: str) -> None:
     """Merge cache/{bot_name}/config_overrides.json into the global config object."""
@@ -449,6 +533,7 @@ def apply_overrides(bot_name: str) -> None:
                 setattr(sub, k, v)
             except Exception:
                 pass
+    apply_embedding_profile(config)
 
 def init_logging():
     """Initialize global logging after config is fully loaded."""

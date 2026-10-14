@@ -14,7 +14,7 @@ from tui.shared import PATHS, discover_bots
 #sys.path.insert(0, str(PATHS.root / "agent"))
 from agent.bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
-    AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig,
+    AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
 )
 
 # (tab_id, display_label, config_class, fields_to_skip)
@@ -27,6 +27,7 @@ SECTIONS: list[tuple[str, str, type, set]] = [
     ("files",        "Files",        FileConfig,         {"allowed_extensions", "allowed_image_extensions"}),
     ("search",       "Search",       SearchConfig,       set()),
     ("system",       "System",       SystemConfig,       set()),
+    ("tui",          "TUI rooms",    TUIConfig,          set()),
 ]
 
 _SIMPLE = (int, float, str, bool)
@@ -192,7 +193,10 @@ class ConfigPage(Vertical):
 
     def _collect_overrides(self) -> dict:
         """Walk all field widgets, return only values that differ from defaults."""
-        result: dict[str, dict] = {}
+        # Preserve profiles managed by Launch and other sections outside this editor.
+        editable = {tab_id for tab_id, _, _, _ in SECTIONS}
+        current = load_overrides(self._bot) if self._bot else self._overrides
+        result = {key: value for key, value in current.items() if key not in editable}
         for tab_id, _, config_class, skip in SECTIONS:
             section_defaults = config_class().model_dump()
             section: dict = {}

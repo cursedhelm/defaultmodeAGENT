@@ -42,6 +42,19 @@ class NormalizedMessage:
     attachments: List[NormalizedAttachment] = field(default_factory=list)
     reply_to: Optional[NormalizedMessage] = None
     raw: Any = None                 # original platform object — escape hatch
+    author_is_bot: bool = False
+    mentioned_ids: list[str] = field(default_factory=list)
+    platform: str = ""
+    turn_id: str | None = None
+
+
+@dataclass
+class HistoryMessage:
+    """Newest-first, already sanitized history shared by local platforms."""
+    id: str
+    content: str
+    author_name: str
+    created_at: Any
 
 
 class PlatformAdapter(ABC):
@@ -145,3 +158,7 @@ class PlatformAdapter(ABC):
         ``discord_bot.invoke_embedded_commands``.
         """
         return
+
+    async def send_response(self, channel_id: str, text: str) -> None:
+        """An utterance, distinguished from error/progress sends by local surfaces."""
+        await self.send(channel_id, text)

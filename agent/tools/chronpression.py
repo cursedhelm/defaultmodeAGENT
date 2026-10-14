@@ -592,7 +592,7 @@ def chronomic_filter(text, compression=0.5, fuzzy_strength=1.0, horizon=6, *, pr
     return restore_spans(out, spans)
 
 
-def fit_compressed_units(text, budget, *, protected_labels=()):
+def fit_compressed_units(text, budget, *, protected_labels=(), token_counter=None):
     """Hybrid rarity fitting, in source order, without cutting sensitive spans.
 
     Selected units retain their exact spans; inclusion cannot be guaranteed when
@@ -607,6 +607,8 @@ def fit_compressed_units(text, budget, *, protected_labels=()):
         from tokenizer import count_tokens
     if budget < 1:
         raise ValueError("Token budget must be positive")
+    if token_counter is not None:
+        count_tokens = token_counter
     if count_tokens(text) <= budget:
         return text
     masked, spans = mask_spans(text, protected_labels)

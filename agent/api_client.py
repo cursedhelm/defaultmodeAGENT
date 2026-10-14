@@ -1,7 +1,8 @@
-import os, json, base64, asyncio, logging, mimetypes, time, inspect
+import os, json, base64, asyncio, logging, mimetypes, time, inspect, re
 from io import BytesIO
 from datetime import datetime, timezone
 from typing import List, Tuple, Optional, Dict, Any
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import openai
@@ -15,6 +16,7 @@ from colorama import Fore, init as color_init
 from pydantic import BaseModel, Field
 
 from tokenizer import count_tokens, calculate_image_tokens
+from embedding_preparation import prepare_embedding_inputs
 from api_schema import (
     MediaPart,
     ProviderConfig,
@@ -178,9 +180,111 @@ def _is_gpt5(name: str | None) -> bool:
     return (name or "").lower().startswith("gpt-5")
 
 
-def _is_openai_reasoning_model(name: str | None) -> bool:
+@dataclass(frozen=True)
+class OpenAIModelCapabilities:
+    efforts: tuple[str, ...] = ()
+    sampling: str = "always"  # always, none-only, never
+    penalties: bool = True
+    responses_only: bool = False
+    reasoning: bool = False
+
+
+def _openai_capabilities(name: str | None) -> OpenAIModelCapabilities:
+    """Official model families, including dated snapshots; unknown reasoning models are conservative.
+
+    Sources: developers.openai.com/api/docs/guides/gpt-5.2,
+    /guides/latest-model, and /models/{model}. Keep narrower variants first.
+    """
     value = (name or "").lower()
-    return value.startswith(("gpt-5", "o1", "o3", "o4"))
+    standard = ("low", "medium", "high")
+    extended = (*standard, "xhigh")
+    modern = (*extended, "max")
+    if value.startswith(("gpt-5", "gpt-6")):
+        if "chat-latest" in value:
+            return OpenAIModelCapabilities(penalties=False)
+        if "-pro" in value:
+            efforts = ("high",) if value == "gpt-5-pro" or value.startswith("gpt-5-pro-") else ("medium", "high", "xhigh")
+            return OpenAIModelCapabilities(efforts, "never", False, True, True)
+        if "codex" in value:
+            return OpenAIModelCapabilities(extended, "never", False, True, True)
+        if value.startswith(("gpt-6-sol", "gpt-6-luna")):
+            return OpenAIModelCapabilities(("none", *modern), "none-only", False, False, True)
+        if value.startswith("gpt-6"):
+            return OpenAIModelCapabilities(modern, "never", False, False, True)
+        if value.startswith("gpt-5.6"):
+            return OpenAIModelCapabilities(("none", *modern), "none-only", False, False, True)
+        if value.startswith(("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")):
+            return OpenAIModelCapabilities(("none", *extended), "none-only", False, False, True)
+        if value.startswith("gpt-5.1"):
+            return OpenAIModelCapabilities(("none", *standard), "none-only", False, False, True)
+        if value == "gpt-5" or value.startswith("gpt-5-"):
+            return OpenAIModelCapabilities(("minimal", *standard), "never", False, False, True)
+        return OpenAIModelCapabilities(standard, "never", False, False, True)
+    if value.startswith(("o1", "o3", "o4")):
+        # Legacy preview/mini models expose no effort switch.
+        fixed = value.startswith(("o1-preview", "o1-mini", "o1-pro", "o3-pro"))
+        return OpenAIModelCapabilities(() if fixed else standard, "never", False, "-pro" in value, True)
+    return OpenAIModelCapabilities()
+
+
+def _is_openai_reasoning_model(name: str | None) -> bool:
+    return _openai_capabilities(name).reasoning
+
+
+def _openai_effective_effort(model: str, options: ProviderOptions) -> str | None:
+    caps = _openai_capabilities(model)
+    if not caps.efforts:
+        if options.reasoning.effort:
+            raise ValueError(f"{model} does not expose a reasoning effort control")
+        return None
+    requested = options.reasoning.effort
+    if options.reasoning.enabled is False or requested == "none" or (
+        requested is None and options.reasoning.enabled is not True
+    ):
+        return caps.efforts[0]
+    if requested is None:
+        return "medium" if "medium" in caps.efforts else caps.efforts[0]
+    if requested not in caps.efforts:
+        raise ValueError(f"Unsupported reasoning effort {requested!r} for {model}; choose {', '.join(caps.efforts)}")
+    return requested
+
+
+def _openai_request_controls(model: str, sampling: SamplingConfig,
+                             options: ProviderOptions, *, responses: bool) -> dict[str, Any]:
+    caps = _openai_capabilities(model)
+    effort = _openai_effective_effort(model, options)
+    controls: dict[str, Any] = {}
+    if effort is not None:
+        if responses:
+            controls["reasoning"] = {"effort": effort}
+            explicitly_reasoning = options.reasoning.enabled is True or options.reasoning.effort not in (None, "none")
+            if effort != "none" and explicitly_reasoning and options.reasoning.capture and options.reasoning.enabled is not False:
+                controls["reasoning"]["summary"] = "auto"
+        else:
+            controls["reasoning_effort"] = effort
+    if caps.sampling == "always" or (caps.sampling == "none-only" and effort == "none"):
+        controls.update(temperature=sampling.temperature, top_p=sampling.top_p)
+    if caps.penalties and not responses:
+        controls.update(frequency_penalty=sampling.frequency_penalty, presence_penalty=sampling.presence_penalty)
+    return controls
+
+
+def _openai_request_metadata(kwargs: dict[str, Any], sampling: SamplingConfig) -> dict[str, Any]:
+    keys = ("temperature", "top_p", "frequency_penalty", "presence_penalty", "max_completion_tokens",
+            "max_output_tokens", "reasoning_effort", "reasoning")
+    effective = {key: kwargs[key] for key in keys if key in kwargs}
+    return {"effective_parameters": effective,
+            "omitted_sampling_parameters": [key for key, value in sampling.model_dump().items()
+                if value is not None and key != "max_output_tokens" and key not in effective]}
+
+
+def _validate_openai_extensions(options: ProviderOptions) -> None:
+    managed = {"model", "reasoning", "reasoning_effort", "temperature", "top_p", "frequency_penalty",
+               "presence_penalty", "top_k", "min_p", "repetition_penalty", "max_tokens",
+               "max_completion_tokens", "max_output_tokens"}
+    conflicts = managed.intersection(options.extra_body)
+    if conflicts:
+        raise ValueError("Use typed OpenAI controls instead of extra_body for: " + ", ".join(sorted(conflicts)))
 
 
 def _anthropic_prefers_adaptive(name: str | None) -> bool:
@@ -837,15 +941,17 @@ async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: s
         kwargs["tools"] = tools
         kwargs["tool_choice"] = tool_choice or "auto"
 
-    if provider != "openai" or not _is_openai_reasoning_model(model):
+    if provider == "openai":
+        _validate_openai_extensions(options)
+        kwargs.update(_openai_request_controls(model, sampling, options, responses=False))
+        logging.info("OpenAI effective controls: %s", _openai_request_metadata(kwargs, sampling))
+    else:
         kwargs.update(
             temperature=sampling.temperature,
             top_p=sampling.top_p,
             frequency_penalty=sampling.frequency_penalty,
             presence_penalty=sampling.presence_penalty,
         )
-    elif options.reasoning.effort:
-        kwargs["reasoning_effort"] = options.reasoning.effort
     if provider in ("ollama", "llama-server") and (
         options.reasoning.effort or options.reasoning.enabled is not None
     ):
@@ -872,6 +978,7 @@ async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: s
         finish_reason=getattr(choice, "finish_reason", None),
         usage=_usage_from_openai(getattr(r, "usage", None)),
         provider_metadata={
+            **(_openai_request_metadata(kwargs, sampling) if provider == "openai" else {}),
             "id": getattr(r, "id", None),
             "system_fingerprint": getattr(r, "system_fingerprint", None),
             **({"reasoning_details": _model_dump(raw_reasoning_details)} if raw_reasoning_details else {}),
@@ -948,13 +1055,8 @@ async def _openai_responses_call(*, cfg: ProviderConfig, system_prompt: str,
         value for value in (system_prompt, supplemental_system_context) if value
     )
 
-    reasoning: dict[str, Any] = {}
-    if options.reasoning.effort:
-        reasoning["effort"] = options.reasoning.effort
-    elif options.reasoning.enabled is False:
-        reasoning["effort"] = "none"
-    if options.reasoning.capture and options.reasoning.enabled is not False:
-        reasoning["summary"] = "auto"
+    _validate_openai_extensions(options)
+    controls = _openai_request_controls(cfg.model_name, sampling, options, responses=True)
 
     collected_reasoning: list[str] = []
     total_usage: TokenUsage | None = None
@@ -973,19 +1075,15 @@ async def _openai_responses_call(*, cfg: ProviderConfig, system_prompt: str,
         }
         if instructions:
             kwargs["instructions"] = instructions
-        if reasoning:
-            kwargs["reasoning"] = reasoning
-        # OpenAI reasoning models only accept sampling controls at ``none``
-        # effort. Preserve the harness' dynamic values whenever that mode is
-        # explicitly selected; higher/default efforts intentionally omit them.
-        if reasoning.get("effort") == "none":
-            kwargs["temperature"] = sampling.temperature
-            kwargs["top_p"] = sampling.top_p
+        kwargs.update(controls)
         if options.extra_body:
             kwargs["extra_body"] = options.extra_body
 
+        logging.info("OpenAI effective controls: %s", _openai_request_metadata(kwargs, sampling))
+
         raw = await client.responses.create(**kwargs)
         current = _parse_openai_responses(raw, cfg.model_name)
+        current.provider_metadata.update(_openai_request_metadata(kwargs, sampling))
         last = current
         collected_reasoning.extend(current.reasoning)
         total_usage = _add_usage(total_usage, current.usage)
@@ -1037,7 +1135,8 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
                             tools: Optional[List[ToolSpec]] = None,
                             tool_runtime: Optional[Dict[str, Any]] = None,
                             auto_execute_tools: bool = False,
-                            provider_options: ProviderOptions | Dict[str, Any] | None = None) -> ProviderResponse:
+                            provider_options: ProviderOptions | Dict[str, Any] | None = None,
+                            log_context: Dict[str, Any] | None = None) -> ProviderResponse:
     """Send rendered user content plus any explicitly system-role instructions.
 
     Agent prompt schemas should interpolate ``assembled_context`` into
@@ -1146,13 +1245,16 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
             if provider != api.api_type:
                 cfg = get_api_config(provider, api.model_name)
 
-        logging.info("Call → %s | model=%s T=%.2f P=%.2f FP=%.2f PP=%.2f",
+        logging.info("Call → %s | model=%s requested T=%.2f P=%.2f FP=%.2f PP=%.2f",
                      provider, cfg.model_name, temp, p_val, freq_pen, pres_pen)
 
         if provider in ("openai", "ollama", "llama-server", "openrouter", "vllm", "unsloth"):
             if provider == "vllm" and not (cfg.api_base or "").rstrip("/").endswith(("/v1",)):
                 pass
-            if provider == "openai" and responses_tools and _is_openai_reasoning_model(cfg.model_name):
+            if provider == "openai" and (
+                _openai_capabilities(cfg.model_name).responses_only
+                or (responses_tools and _is_openai_reasoning_model(cfg.model_name))
+            ):
                 return await _openai_responses_call(
                     cfg=cfg,
                     system_prompt=system_prompt,
@@ -1209,6 +1311,7 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
         result = await retry_api_call(dispatch)
     except Exception as error:
         await asyncio.wrap_future(log_api_record({
+            **(log_context or {}),
             "timestamp": datetime.now(timezone.utc).isoformat(), "api_type": provider,
             "model": model, "status": "failed", "started_at": started_at,
             "duration_ms": (time.perf_counter() - started_clock) * 1000,
@@ -1236,11 +1339,14 @@ async def call_api_detailed(user_content: str, *, supplemental_system_context: s
         else user_content
     )
     await asyncio.wrap_future(log_api_record({
+        **(log_context or {}),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "conversation_id": conversation_id,
         "started_at": started_at,
         "duration_ms": (time.perf_counter() - started_clock) * 1000,
         "sampling": sampling.model_dump(mode="json"),
+        "effective_parameters": result.provider_metadata.get("effective_parameters"),
+        "omitted_sampling_parameters": result.provider_metadata.get("omitted_sampling_parameters"),
         "media": ([{"kind": "image", "source_uri": str(p), "capture_status": "ephemeral"} for p in image_paths or []]
                   + [{"kind": "audio", "source_uri": str(p), "capture_status": "ephemeral"} for p in audio_paths or []]
                   + [{"kind": m.type, "source_uri": m.path, "mime_type": m.mime_type, "capture_status": "ephemeral"}
@@ -1579,19 +1685,29 @@ async def _call_gemini(user_content, *, system_prompt, supplemental_system_conte
 async def get_embeddings(text: str | list[str],
                          provider: str | None = None,
                          model: str | None = None,
-                         max_tokens: int = 256):
+                         max_tokens: int | None = None,
+                         api_base: str | None = None,
+                         task: str = 'similarity',
+                         titles: list[str | None] | None = None,
+                         allow_compression: bool = True):
     """Create embeddings through each provider's documented native route.
 
     The return ABI is intentionally unchanged: one vector for a string input,
     or a list of vectors for a list input.
     """
-    max_chars = max_tokens * 3
-    if isinstance(text, str):
-        if len(text) > max_chars: text = text[:max_chars // 2] + "..." + text[-max_chars // 2:]
-    else:
-        text = [t[:max_chars // 2] + "..." + t[-max_chars // 2:] if len(t) > max_chars else t for t in text]
+    single = isinstance(text, str)
+    original_items = [text] if single else list(text)
+    if not original_items:
+        return []
+    item_titles = titles if titles is not None else [None] * len(original_items)
 
-    provider = provider or api.api_type
+    from bot_config import config as bot_settings
+    selected = bot_settings.embedding
+    if provider is None:
+        provider, model = selected.provider, model or selected.model
+        api_base = api_base or selected.api_base
+        max_tokens = max_tokens or selected.max_embed_tokens
+    max_tokens = max_tokens or 256
     if provider not in PROVIDER_TOOL_STYLE:
         raise ValueError(f"Unsupported API type: {provider}")
 
@@ -1602,12 +1718,17 @@ async def get_embeddings(text: str | list[str],
         else get_api_config(provider)
     )
     prefix = provider.upper().replace("-", "_")
+    embedding_base = api_base or os.getenv(f"{prefix}_EMBED_API_BASE") or cfg.api_base
 
     if provider == "anthropic":
         raise ValueError("Anthropic does not expose an embeddings endpoint")
 
     if provider == "gemini":
         embed_model = model or os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+        prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
+            api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens, task=task, titles=item_titles,
+            allow_compression=allow_compression)
+        text = prepared.inputs[0] if single else prepared.inputs
         client = genai.Client(api_key=cfg.api_key)
         try:
             res = await client.aio.models.embed_content(model=embed_model, contents=text)
@@ -1627,16 +1748,49 @@ async def get_embeddings(text: str | list[str],
         "unsloth": cfg.model_name,
     }
     embed_model = model or os.getenv(f"{prefix}_EMBED_MODEL") or default_models[provider]
+    prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
+        api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens, task=task, titles=item_titles,
+        allow_compression=allow_compression)
+    text = prepared.inputs[0] if single else prepared.inputs
     client = openai.AsyncOpenAI(
         api_key=_openai_compat_key(provider, cfg.api_key),
-        **({"base_url": _openai_compat_base(provider, cfg.api_base)} if provider != "openai" else {}),
+        max_retries=0,  # Size errors need preparation, not repeated identical requests.
+        **({"base_url": _openai_compat_base(provider, embedding_base)} if provider != "openai" else {}),
     )
-    res = await client.embeddings.create(model=embed_model, input=text)
+    try:
+        try:
+            res = await client.embeddings.create(model=embed_model, input=text)
+        except openai.APIStatusError as error:
+            match = re.search(r'(?:current batch size:\s*|max context size\s*\(|available context size\s*\()(\d+)', str(error))
+            if provider != 'llama-server' or not match or int(match[1]) >= prepared.budget:
+                raise
+            runtime_limit = int(match[1])
+            if not allow_compression:
+                from embedding_preparation import EmbeddingCapacityError
+                raise EmbeddingCapacityError(runtime_limit) from error
+            logging.warning('Embedding server limit %d is below configured budget %d; fitting original items and retrying once',
+                            runtime_limit, max_tokens)
+            prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
+                api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens,
+                task=task, titles=item_titles, server_limit=runtime_limit)
+            text = prepared.inputs[0] if single else prepared.inputs
+            res = await client.embeddings.create(model=embed_model, input=text)
+    finally:
+        await client.close()
     ordered = sorted(res.data, key=lambda item: getattr(item, "index", 0))
     vectors = [item.embedding for item in ordered]
-    if not vectors:
-        raise RuntimeError(f"{provider} returned no embedding vectors")
+    if len(vectors) != len(original_items):
+        raise RuntimeError(f"{provider} returned an unexpected embedding vector count")
     return vectors[0] if isinstance(text, str) else vectors
+
+get_embeddings.lossless_passages = True
+
+
+async def get_embedding_sets(texts, *, task='document', profile=None, max_passages=None):
+    """Explicit multi-passage API; the single-vector API keeps its old shape."""
+    from embedding_service import EmbeddingService
+    return await EmbeddingService(profile, get_embeddings).sets(
+        texts, task=task, max_passages=max_passages)
 
 # ─────────────────────────── tool example ───────────────────────────
 def tool_get_time(_: dict):

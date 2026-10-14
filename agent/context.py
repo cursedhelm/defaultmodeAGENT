@@ -15,6 +15,7 @@ from hippocampus import Hippocampus, HippocampusConfig
 from bot_config import config
 from tokenizer import count_tokens
 from history_compression import compress_history_body
+from adapters.base import HistoryMessage
 
 
 class ContextPrompts(BaseModel):
@@ -63,9 +64,12 @@ def process_history_dual(msgs, reactions_map, temporal_parser, truncation_len, h
     trunc_len = harsh_truncation_len or truncation_len
 
     for age, msg in enumerate(msgs):
-        name = msg.author.name
-        mentions = list(msg.mentions) + list(msg.channel_mentions) + list(msg.role_mentions)
-        sanitized = sanitize_mentions(msg.content, mentions)
+        if isinstance(msg, HistoryMessage):
+            name, sanitized, mentions = msg.author_name, msg.content, []
+        else:
+            name = msg.author.name
+            mentions = list(msg.mentions) + list(msg.channel_mentions) + list(msg.role_mentions)
+            sanitized = sanitize_mentions(msg.content, mentions)
         simple_lines.append(PROMPTS.simple_message_line.format(name=name, content=sanitized))
         truncated = compress_history_body(
             sanitized, trunc_len, age, config.conversation, mentions=mentions
@@ -151,7 +155,10 @@ def build_conversation_context(formatted_msgs):
 async def get_or_create_hippocampus(bot):
     """lazy init hippocampus per bot instance"""
     if not hasattr(bot, '_hippocampus') or bot._hippocampus is None:
-        bot._hippocampus = Hippocampus(HippocampusConfig(blend_factor=config.persona.reranking_blend_factor))
+        profile = config.embedding.model_copy(deep=True)
+        bot._hippocampus = Hippocampus(HippocampusConfig(
+            embedding_provider=profile.provider, embedding_model=profile.model,
+            blend_factor=config.persona.reranking_blend_factor), embedding_config=profile)
     return bot._hippocampus
 
 

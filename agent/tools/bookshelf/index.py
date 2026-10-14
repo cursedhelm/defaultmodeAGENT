@@ -73,7 +73,7 @@ def cosine(left: list[float], right: list[float]) -> float:
 def hybrid_rank(
     lexical: list[tuple[BookChunk, float]],
     query_vector: list[float] | None,
-    vectors: dict[str, list[float]],
+    vectors: dict[str, list[float] | list[list[float]]],
     *,
     blend: float,
     limit: int,
@@ -84,8 +84,17 @@ def hybrid_rank(
         if query_vector is None or vector is None:
             score = lexical_score
         else:
-            semantic = 0.5 * (cosine(query_vector, vector) + 1.0)
-            score = (blend * lexical_score) + ((1.0 - blend) * semantic)
+            passage_vectors = vector if vector and isinstance(vector[0], list) else [vector]
+            query_set = query_vector if query_vector and isinstance(query_vector[0], dict) else [
+                {'vector': query_vector, 'start_char': 0, 'end_char': 1}]
+            compatible = [passage for passage in passage_vectors if len(passage) == len(query_set[0]['vector'])]
+            if compatible:
+                from embedding_service import coverage
+                semantic = 0.5 * (coverage(query_set, [
+                    {'vector': p, 'start_char': i, 'end_char': i + 1} for i, p in enumerate(compatible)]) + 1.0)
+                score = (blend * lexical_score) + ((1.0 - blend) * semantic)
+            else:
+                score = lexical_score
         result.append((chunk, max(0.0, min(1.0, float(score)))))
     result.sort(key=lambda item: item[1], reverse=True)
     return result[:limit]

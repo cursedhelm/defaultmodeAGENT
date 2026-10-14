@@ -27,12 +27,18 @@ class AtomicSaver:
     def __init__(self,path,get_state,debounce=0.3,logger=None,on_save=None,on_request=None):
         self.path=path; self.get_state=get_state; self.ev=threading.Event(); self.debounce=debounce; self.logger=logger; self.on_save=on_save
         self.on_request=on_request
-        threading.Thread(target=self._run,name="mem.save",daemon=True).start()
+        self._closed=threading.Event(); self._write_lock=threading.RLock()
+        self._thread=threading.Thread(target=self._run,name="mem.save",daemon=True)
+        self._thread.start()
     def request(self):
+        if self._closed.is_set(): return
         if self.on_request: self.on_request()
         if self.logger: self.logger.info("mem.save.req")
         self.ev.set()
-    def save_now(self):
+    def save_now(self,strict=False):
+        with self._write_lock:
+            self._save_now(strict)
+    def _save_now(self,strict=False):
         try:
             d=self.get_state(); tmp=self.path+'.tmp'
             os.makedirs(os.path.dirname(self.path),exist_ok=True)
@@ -47,9 +53,16 @@ class AtomicSaver:
                 except Exception: pass
         except Exception as e:
             if self.logger: self.logger.error(f"mem.save.err path={self.path} msg={e!r}")
+            if strict: raise
+    def close(self,flush=True):
+        self._closed.set(); self.ev.set()
+        self._thread.join()
+        if flush: self.save_now(strict=True)
     def _run(self):
-        while True:
-            self.ev.wait(); time.sleep(self.debounce); self.ev.clear()
+        while not self._closed.is_set():
+            self.ev.wait()
+            if self._closed.wait(self.debounce): return
+            self.ev.clear()
             if self.logger: self.logger.info("mem.save.run")
             self.save_now()
 
@@ -86,7 +99,13 @@ class CacheManager:
     def get_temp_dir(self):
         return self.get_cache_dir('temp')
     def get_user_temp_dir(self,user_id):
-        d=os.path.join(self.get_temp_dir(),str(user_id)); os.makedirs(d,exist_ok=True); return d
+        # Stable identity keys can contain platform namespaces. They are metadata,
+        # not paths (and ':' is invalid in Windows directory names).
+        import hashlib
+        key=str(user_id)
+        reserved=re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])',key)
+        component=key if re.fullmatch(r'[A-Za-z0-9_-]{1,120}',key) and not reserved else 'user_'+hashlib.sha256(key.encode('utf-8')).hexdigest()
+        d=os.path.join(self.get_temp_dir(),component); os.makedirs(d,exist_ok=True); return d
     def create_temp_file(self,user_id,prefix=None,suffix=None,content=None):
         file_id=str(uuid.uuid4()); ts=datetime.now().strftime('%Y%m%d_%H%M%S'); parts=[]
         if prefix: parts.append(prefix)
@@ -319,6 +338,9 @@ class UserMemoryIndex:
         self.logger.info("mem.save.force")
         self._mark_theme_change()
         self._saver.save_now()
+    def close(self):
+        """Drain the complete snapshot writer before releasing runtime ownership."""
+        self._saver.close()
     def _save_cache_sync(self):
         cf=os.path.join(self.cache_dir,'memory_cache.pkl'); tmp=cf+'.tmp'
         d={'inverted_index':self.inverted_index,'memories':self.memories,'user_memories':self.user_memories}

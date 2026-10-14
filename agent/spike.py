@@ -78,6 +78,8 @@ PROMPTS = SpikePrompts()
 
 def channel_location(channel) -> str:
     """Discord DMs are messageable surfaces without a name or guild."""
+    if hasattr(channel, "location"):
+        return channel.location
     if isinstance(channel, discord.TextChannel):
         return PROMPTS.location_channel.format(
             channel_name=channel.name, guild_name=channel.guild.name,
@@ -220,8 +222,9 @@ class SpikeProcessor:
             if ts < cutoff:
                 print(f"  SKIP  channel_id={cid}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}  (older than cutoff)")
                 continue
-            ch = self.bot.get_channel(cid)
-            if ch and isinstance(ch, (discord.TextChannel, discord.DMChannel)):
+            gateway = getattr(self.bot, "surface_gateway", None)
+            ch = gateway.surface(cid) if gateway else self.bot.get_channel(cid)
+            if ch and (gateway or isinstance(ch, (discord.TextChannel, discord.DMChannel))):
                 surfaces.append(Surface(channel=ch, last_engaged=ts))
                 print(f"  OK    channel_id={cid}  location={channel_location(ch)}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}")
             else:
@@ -232,6 +235,9 @@ class SpikeProcessor:
 
     async def fetch_channel_messages(self, channel: discord.abc.Messageable, limit: int) -> list[str]:
         """Fetch messages from channel, returns list of formatted message strings."""
+        gateway = getattr(self.bot, "surface_gateway", None)
+        if gateway:
+            return await gateway.history(channel, limit)
         msgs = []
         try:
             async for msg in channel.history(limit=limit):
@@ -466,12 +472,15 @@ class SpikeProcessor:
     @staticmethod
     def _principal(user) -> Principal:
         return Principal(
-            key=f"discord:{user.id}",
+            key=getattr(user, "principal_key", None) or f"discord:{user.id}",
             display_name=getattr(user, "display_name", None) or user.name,
             is_bot=bool(getattr(user, "bot", False)),
         )
 
     async def _related_users(self, source_user_id: str, memory: str) -> Dict[str, Any]:
+        gateway = getattr(self.bot, "surface_gateway", None)
+        if gateway:
+            return await gateway.related_users(source_user_id, memory)
         users: Dict[str, Any] = {}
         bot_user = getattr(self.bot, "user", None)
         if source_user_id and (bot_user is None or str(bot_user.id) != str(source_user_id)):
@@ -495,6 +504,8 @@ class SpikeProcessor:
         return users
 
     def _background_tool_bundle(self, related_users: Dict[str, Any]):
+        if getattr(self.bot, "surface_gateway", None):
+            return self.bot.build_background_tools(related_users) if self.config.allow_agent_tools else None
         bot_user = getattr(self.bot, "user", None)
         if not bot_user or not self.config.allow_agent_tools:
             return None
@@ -668,7 +679,7 @@ class SpikeProcessor:
                         raise RuntimeError("outward-message cooldown is active")
                     surface = surface_by_id[channel_id]
                     channel = surface.channel
-                    formatted = format_discord_mentions(
+                    formatted = content if getattr(self.bot, "surface_gateway", None) else format_discord_mentions(
                         content, getattr(channel, "guild", None),
                         self.bot.mentions_enabled, self.bot,
                     )
@@ -715,7 +726,8 @@ class SpikeProcessor:
                     if (now - self.last_spike).total_seconds() < self.config.cooldown_seconds:
                         raise RuntimeError("outward-message cooldown is active")
                     user = user_by_id[user_id]
-                    sent_message = await on_gateway(user.send(content))
+                    gateway = getattr(self.bot, "surface_gateway", None)
+                    sent_message = await on_gateway(gateway.message_user(user, content) if gateway else user.send(content))
                     self.last_spike = now
                     sent_channel = getattr(sent_message, "channel", None)
                     if sent_channel is not None:
@@ -840,7 +852,7 @@ class SpikeProcessor:
             timestamp=self._natural_now(),
         )
         selection_system = self.action_system_prompts["spike_action_selection"].format(
-            agent_name=getattr(self.bot, "agent_name", getattr(self.bot.user, "name", "agent")),
+            agent_name=getattr(self.bot, "agent_name", None) or getattr(getattr(self.bot, "user", None), "name", "agent"),
             amygdala_response=self.bot.amygdala_response,
             themes=themes,
         )
@@ -856,7 +868,7 @@ class SpikeProcessor:
             )
             _, traces = separate_thinking_traces(response)
             await store_thinking_traces(
-                self.memory_index, str(self.bot.user.id), self.bot.user.name, traces
+                self.memory_index, str(getattr(self.bot, "agent_id", None) or self.bot.user.id), (getattr(self.bot, "agent_name", None) or self.bot.user.name), traces
             )
         except Exception as exc:
             successful = [execution for execution in event.executions if execution.ok]
@@ -993,7 +1005,7 @@ class SpikeProcessor:
             timestamp=self._natural_now(),
         )
         system = self.action_system_prompts["spike_action_reflection"].format(
-            agent_name=getattr(self.bot, "agent_name", getattr(self.bot.user, "name", "agent")),
+            agent_name=getattr(self.bot, "agent_name", None) or getattr(getattr(self.bot, "user", None), "name", "agent"),
             amygdala_response=self.bot.amygdala_response,
             themes=themes,
         )
@@ -1003,7 +1015,7 @@ class SpikeProcessor:
         )
         reflection, traces = separate_thinking_traces(response)
         await store_thinking_traces(
-            self.memory_index, str(self.bot.user.id), self.bot.user.name, traces
+            self.memory_index, str(getattr(self.bot, "agent_id", None) or self.bot.user.id), (getattr(self.bot, "agent_name", None) or self.bot.user.name), traces
         )
         reflection = clean_response(reflection).strip()
         if not reflection:
@@ -1023,7 +1035,7 @@ class SpikeProcessor:
             already_present = event.memory_text in self.memory_index.memories
         if not already_present:
             await self.memory_index.add_memory_async(
-                str(self.bot.user.id), event.memory_text
+                str(getattr(self.bot, "agent_id", None) or self.bot.user.id), event.memory_text
             )
         await asyncio.to_thread(self.repository.mark_synced, event.id)
 
@@ -1055,7 +1067,9 @@ class SpikeProcessor:
         # prompt verbatim, so including it here just biases retrieval toward its own
         # semantic neighbours instead of memories relevant to the conversation.
         search_key = event.surface_seed
+        gateway = getattr(self.bot, 'surface_gateway', None)
         history_task = asyncio.create_task(
+            gateway.normalized_history(channel, bot_config.conversation.max_history) if gateway else
             fetch_history_with_reactions(channel, bot_config.conversation.max_history)
         )
         memory_task = asyncio.create_task(
@@ -1158,8 +1172,8 @@ class SpikeProcessor:
             response, thinking_traces = separate_thinking_traces(response)
             await store_thinking_traces(
                 self.memory_index,
-                str(self.bot.user.id),
-                self.bot.user.name,
+                str(getattr(self.bot, "agent_id", None) or self.bot.user.id),
+                (getattr(self.bot, "agent_name", None) or self.bot.user.name),
                 thinking_traces,
             )
             response = clean_response(response)
@@ -1186,21 +1200,21 @@ class SpikeProcessor:
                     location=location, timestamp=timestamp_label,
                     orphan=event.orphaned_memory[:200],
                 )
-                await self.memory_index.add_memory_async(str(self.bot.user.id), memory_text)
+                await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), memory_text)
                 asyncio.create_task(self._reflect_on_spike(
                     memory_text=memory_text,
                     location=location,
                     conversation_context=simple_ctx
                 ))
                 return None
-            formatted = format_discord_mentions(response, getattr(channel, 'guild', None), self.bot.mentions_enabled, self.bot)
+            formatted = response if getattr(self.bot, "surface_gateway", None) else format_discord_mentions(response, getattr(channel, 'guild', None), self.bot.mentions_enabled, self.bot)
             await self._send_chunked(channel, formatted)
             self.log_engagement(channel.id)
             memory_text = PROMPTS.outreach_memory.format(
                 location=location, timestamp=timestamp_label,
                 orphan=event.orphaned_memory[:200], response=response,
             )
-            await self.memory_index.add_memory_async(str(self.bot.user.id), memory_text)
+            await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), memory_text)
             # Fire reflection as background task (mirrors generate_and_save_thought in process_message)
             asyncio.create_task(self._reflect_on_spike(
                 memory_text=memory_text,
@@ -1262,7 +1276,7 @@ class SpikeProcessor:
             )
 
             rendered_user_content = self.bot.prompt_formats['generate_thought'].format(
-                user_name=self.bot.user.name,
+                user_name=(getattr(self.bot, "agent_name", None) or self.bot.user.name),
                 memory_text=temporal_memory_text,
                 timestamp=temporal_timestamp,
                 conversation_context=conversation_context if conversation_context else ""
@@ -1290,15 +1304,15 @@ class SpikeProcessor:
             thought_response, thinking_traces = separate_thinking_traces(thought_response)
             await store_thinking_traces(
                 self.memory_index,
-                str(self.bot.user.id),
-                self.bot.user.name,
+                str(getattr(self.bot, "agent_id", None) or self.bot.user.id),
+                (getattr(self.bot, "agent_name", None) or self.bot.user.name),
                 thinking_traces,
             )
             thought_response = clean_response(thought_response)
             reflection = PROMPTS.reflection_memory.format(
                 location=location, timestamp=storage_timestamp, thought=thought_response,
             )
-            await self.memory_index.add_memory_async(str(self.bot.user.id), reflection)
+            await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), reflection)
 
             self.logger.info(f"spike.reflect.ok location={location} len={len(thought_response)}")
             self.logger.log({
@@ -1311,6 +1325,10 @@ class SpikeProcessor:
             self.logger.error(f"spike.reflect.err msg={e}")
 
     async def _send_chunked(self, channel, text: str, max_len: int = 1800):
+        gateway = getattr(self.bot, "surface_gateway", None)
+        if gateway:
+            await gateway.send(channel, text)
+            return
         while text:
             chunk = text[:max_len]
             if len(text) > max_len:

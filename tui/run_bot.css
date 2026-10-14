@@ -108,12 +108,28 @@ Vertical { border: none; background: $bg; }
 /* === LaunchPage === */
 LaunchPage { height: 1fr; background: $bg; }
 #launch-root { height: 1fr; }
-#config-panel { width: 60%; padding-right: 1; }
+#config-panel { width: 60%; padding-right: 1; border: none; }
 #instances-panel { width: 40%; padding-left: 1; border-left: solid black; }
 #instances-panel > Label { height: auto; margin-bottom: 1; }
 #no-instances-label { height: auto; }
 #instances-container { height: 1fr; border: none; }
-#launch-selectors { height: 1fr; margin-bottom: 1; }
+#launch-selectors { height: 1fr; min-height: 12; margin-bottom: 1; }
+.embedding-collapse { height: auto; background: $bg; color: black; border: solid black; padding: 0; margin: 0; }
+.embedding-collapse > CollapsibleTitle { background: $bg; color: black; padding: 0 1; text-style: bold; }
+.embedding-collapse > CollapsibleTitle:hover { background: black; color: $bg; }
+.embedding-collapse > CollapsibleTitle:focus { background: black; color: $bg; }
+.embedding-collapse > Contents { background: $bg; color: black; padding: 0 1 1 1; height: auto; }
+.embedding-collapse Label { height: auto; }
+.embedding-collapse Input { margin: 0; }
+.embedding-collapse Select { margin: 0; }
+.embedding-field-row { height: auto; }
+.embedding-field-row > Vertical { height: auto; }
+.embedding-provider { width: 17; margin-right: 1; }
+.embedding-model { width: 1fr; }
+.embedding-buttons { height: auto; margin-top: 1; }
+.embedding-buttons Button { min-width: 12; width: 1fr; margin: 0 1 0 0; }
+.embedding-buttons Button:last-of-type { margin-right: 0; }
+#embed-status { height: auto; }
 .launch-col { width: 1fr; height: 1fr; padding: 1; margin: 0 1 0 0; border: solid black; background: $bg; }
 .launch-col:last-of-type { margin-right: 0; }
 .launch-col > Label { height: auto; }
@@ -228,6 +244,13 @@ ChatPage { height: 1fr; background: $bg; }
 #chat-input-row { height: auto; }
 #chat-input-row Input { width: 1fr; margin: 0 1 0 0; }
 #chat-input-row Button { width: auto; min-width: 8; margin: 0; }
+#chat-room-row, #chat-room-controls, #chat-media-row { height: auto; margin-bottom: 1; }
+#chat-room-row Select { width: 1fr; }
+#chat-room-row Input { width: 1fr; }
+#chat-room-row Button, #chat-room-controls Button { width: auto; min-width: 8; }
+#chat-media-row Input { width: 1fr; }
+#chat-members { height: auto; margin-bottom: 1; }
+#chat-sidebar ListView { height: 7; }
 
 /* === ConfigPage === */
 ConfigPage { height: 1fr; background: $bg; }

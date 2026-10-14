@@ -164,6 +164,23 @@ class AppState:
         self.instances: Dict[str, BotInstance] = {}
         self._live_contexts: Dict[str, LiveBotContext] = {}
         self._live_lock = threading.RLock()
+        self._chat_loading: set[str] = set()
+
+    def reserve_chat(self, bot_name: str) -> bool:
+        with self._live_lock:
+            if self.is_bot_running(bot_name) or self.is_chat_hosted(bot_name):
+                return False
+            self._chat_loading.add(bot_name.casefold())
+            return True
+
+    def release_chat_reservation(self, bot_name: str) -> None:
+        with self._live_lock:
+            self._chat_loading.discard(bot_name.casefold())
+
+    def is_chat_hosted(self, bot_name: str) -> bool:
+        with self._live_lock:
+            return (bot_name.casefold() in self._chat_loading or
+                    any(name.casefold() == bot_name.casefold() for name in self._live_contexts))
 
     @property
     def running_count(self) -> int:

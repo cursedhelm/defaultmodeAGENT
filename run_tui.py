@@ -132,6 +132,8 @@ class AgentManagerApp(App):
 
     async def action_quit(self):
         """Override quit to stop all running instances before exiting."""
+        for page in self.query(ChatPage):
+            await page.shutdown()
         # Restore streams before exit
         sys.stdout = self._original_stdout
         sys.stderr = self._original_stderr
@@ -156,6 +158,8 @@ class AgentManagerApp(App):
                                 instance.process.kill()
                 except Exception:
                     pass
+        for page in self.query(LaunchPage):
+            await page.shutdown_embedding()
         self.exit()
 
     def action_tab_launch(self):

@@ -66,6 +66,9 @@ tests/test_chronpression.py
 tests/test_history_compression.py
 tests/test_api_context_contract.py
 tests/test_api_provider_contracts.py
+!tests/test_tui_chatrooms.py
+!tests/test_tui_embeddings.py
+!tests/test_embedding_preparation.py
 tests/test_log_database.py
 tests/test_log_store.py
 tests/test_spike_dm_surface.py

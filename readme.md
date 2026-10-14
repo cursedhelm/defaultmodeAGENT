@@ -76,6 +76,10 @@ The reader can also choose an unread book from the agent's emerging interests. I
 - **Develop distinct agents:** give each one its own voice and interests, then observe how different experiences change what it attends to and recalls.
 - **Tune the behavior:** adjust attention, reflection, recall, compression, and model choices, or pause processing while keeping accumulated state.
 
+OpenAI connections default to reasoning off where the model permits it, using the smallest supported effort otherwise. Compatible models retain the agent's arousal-driven temperature. Explicit reasoning settings can opt into deeper thinking; activity records distinguish requested controls from those actually sent.
+
+The Launch page also lets you choose and check an embedding model for recall, todos, and bookshelf search, independently of the conversational model. You can connect to Ollama or start a local llama.cpp embedding server with EmbeddingGemma 2. See [choosing an embedding model](docs/embedding_models.md).
+
 ## The terminal is your observatory
 
 Launch the manager with:
@@ -94,9 +98,9 @@ The TUI brings conversation and supervision into one place. You can talk to an a
 | `4` | **Memory** | Search, read, edit, and remove stored memories. |
 | `5` | **Viz** | Explore a map of memories and their relationships, then select a memory to read it. |
 | `6` | **Config** | Adjust and save settings for an individual agent, including conversation compression. |
-| `7` | **Chat** | Select an agent, model, and user identity, connect, and talk using that agent's persistent memories. |
+| `7` | **Chat** | Create rooms, add several agents, address them with `@name`, and use their persistent memories, tools, and commands. |
 
-Terminal **Chat** runs the foreground conversation flow without requiring a live Discord connection. Discord hosts channel attention, live conversation history, and the ongoing background processes. The terminal adapter currently supplies no rolling chat history, so its continuity comes from persisted memories rather than a replay of previous chat turns.
+Terminal **Chat** is a local conversation environment with saved room history. Agents can share several rooms while each keeps its own memories and personality. Mentions and replies to their messages trigger responses, including between agents, with bounded reply chains and a **Stop** control. Use `/help` for room and agent commands; DMN and READER can be started from their agent controls. A profile runs in Chat or Discord at a time. See [local chatrooms](docs/tui_chatrooms.md) for the flow.
 
 The **Logs** tab queries each agent's durable activity record. Live process output remains available in **Launch**. Memories, activity records, and the model's temporary context have different roles: an activity record explains what happened, memory supports future recall, and context is the selected view used for a particular response.
 

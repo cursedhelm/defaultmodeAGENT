@@ -152,8 +152,17 @@ def _themes_memoized(memory_index, user_id: str, mode: str = "sections") -> str:
     return format_themes_for_prompt(memory_index, user_id, mode=mode)
 
 
+def _spawn_reflection(runtime, coroutine):
+    task = asyncio.create_task(coroutine)
+    tracker = getattr(runtime, "track_task", None)
+    if tracker:
+        tracker(task)
+    return task
+
+
 def _log(runtime: AgentRuntime, data: dict) -> None:
     logger = runtime.logger
+    data = {**getattr(runtime, "turn_metadata", {}), **data}
     if hasattr(logger, "log"):
         logger.log(data)
     else:
@@ -240,12 +249,12 @@ async def process_message(
 
     try:
         history_task = asyncio.create_task(
-            adapter.fetch_history(msg.channel_id, MAX_CONVERSATION_HISTORY, skip_id=msg.id)
+            adapter.fetch_history(msg.channel_id, config.conversation.max_history, skip_id=msg.id)
         )
         memory_task = asyncio.create_task(
             memory_index.search_async(
                 search_query,
-                k=MEMORY_CAPACITY,
+                k=config.persona.memory_capacity,
                 user_id=(user_id if msg.is_dm else None),
             )
         )
@@ -262,7 +271,7 @@ async def process_message(
 
         simple_ctx, formatted_msgs = await asyncio.to_thread(
             process_history_dual,
-            history_msgs, reactions_map, _temporal_parser, TRUNCATION_LENGTH
+            history_msgs, reactions_map, _temporal_parser, config.conversation.truncation_length
         )
 
         relevant_memories = await rerank_if_enabled(
@@ -273,12 +282,12 @@ async def process_message(
         assembled_context += build_memory_context(
             relevant_memories,
             _temporal_parser,
-            TRUNCATION_LENGTH,
+            config.conversation.truncation_length,
             max_tokens=getattr(memory_index, "max_tokens", config.search.max_tokens),
         )
 
         url_ctx, url_errors, url_image_paths = _build_url_context(
-            url_results, WEB_CONTENT_TRUNCATION_LENGTH
+            url_results, config.conversation.web_content_truncation_length
         )
         for url, err in url_errors:
             await adapter.send(msg.channel_id, f"Error scraping URL {url}: {err}")
@@ -316,10 +325,10 @@ async def process_message(
 
         if response_content:
             formatted_content = adapter.format_response(response_content, msg)
-            await adapter.send(msg.channel_id, formatted_content)
+            await adapter.send_response(msg.channel_id, formatted_content)
 
             if runtime.spike_processor:
-                runtime.spike_processor.log_engagement(int(msg.channel_id))
+                runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
 
             # Embedded command dispatch (Discord-specific; adapter provides no-op default)
             await adapter.invoke_embedded_commands(response_content, msg)
@@ -341,7 +350,7 @@ async def process_message(
 
             await memory_index.add_memory_async(user_id, memory_text)
 
-            asyncio.create_task(
+            _spawn_reflection(runtime,
                 generate_and_save_thought(
                     memory_index=memory_index,
                     user_id=user_id,
@@ -432,7 +441,7 @@ async def process_files(
     )
 
     history_task = asyncio.create_task(
-        adapter.fetch_history(msg.channel_id, MINIMAL_CONVERSATION_HISTORY, skip_id=msg.id)
+        adapter.fetch_history(msg.channel_id, config.conversation.minimal_history, skip_id=msg.id)
     )
     url_tasks = [
         asyncio.create_task(
@@ -462,18 +471,18 @@ async def process_files(
             is_potentially_image = (
                 att.content_type
                 and att.content_type.startswith("image/")
-                and ext in ALLOWED_IMAGE_EXTENSIONS
+                and ext in config.files.allowed_image_extensions
             )
             is_potentially_audio = (
-                ext in ALLOWED_AUDIO_EXTENSIONS
+                ext in config.files.allowed_audio_extensions
                 or (att.content_type and att.content_type.startswith("audio/"))
             )
             is_potentially_video = (
-                ext in ALLOWED_VIDEO_EXTENSIONS
+                ext in config.files.allowed_video_extensions
                 or (att.content_type and att.content_type.startswith("video/"))
             )
             is_potentially_document = is_document(att.filename, att.content_type)
-            is_potentially_text = ext in ALLOWED_EXTENSIONS and not is_potentially_document
+            is_potentially_text = ext in config.files.allowed_extensions and not is_potentially_document
             data_to_save = None
             processed_as_image = False
             processed_as_audio = False
@@ -608,7 +617,7 @@ async def process_files(
                     await adapter.send(
                         msg.channel_id,
                         f"Skipping {att.filename} - unsupported type. "
-                        f"Supported: {', '.join(ALLOWED_EXTENSIONS | ALLOWED_IMAGE_EXTENSIONS | ALLOWED_AUDIO_EXTENSIONS | ALLOWED_VIDEO_EXTENSIONS | ALLOWED_DOCUMENT_EXTENSIONS)}",
+                        f"Supported: {', '.join(config.files.allowed_extensions | config.files.allowed_image_extensions | config.files.allowed_audio_extensions | config.files.allowed_video_extensions | config.files.allowed_document_extensions)}",
                     )
                     continue
 
@@ -673,12 +682,12 @@ async def process_files(
             await adapter.send(msg.channel_id, "No valid files found to analyze after processing.")
             return
 
-        _, formatted_msgs = await asyncio.to_thread(
+        simple_ctx, formatted_msgs = await asyncio.to_thread(
             process_history_dual,
-            history_msgs, reactions_map, _temporal_parser, HARSH_TRUNCATION_LENGTH
+            history_msgs, reactions_map, _temporal_parser, config.conversation.harsh_truncation_length
         )
 
-        assembled_context = PROMPTS.file_context_header.format(channel_name=msg.channel_name)
+        assembled_context = adapter.format_context_header(msg)
         assembled_context += PROMPTS.conversation_open
         for m in formatted_msgs:
             assembled_context += f"{m}\n"
@@ -791,10 +800,10 @@ async def process_files(
 
         if response_content:
             formatted_content = adapter.format_response(response_content, msg)
-            await adapter.send(msg.channel_id, formatted_content)
+            await adapter.send_response(msg.channel_id, formatted_content)
 
             if runtime.spike_processor:
-                runtime.spike_processor.log_engagement(int(msg.channel_id))
+                runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
 
             await adapter.invoke_embedded_commands(response_content, msg)
 
@@ -828,7 +837,7 @@ async def process_files(
                 for fd in text_contents:
                     file_context += PROMPTS.file_contents_entry.format(
                         filename=fd['filename'],
-                        content=truncate_middle(fd['content'], max_tokens=TRUNCATION_LENGTH),
+                        content=truncate_middle(fd['content'], max_tokens=config.conversation.truncation_length),
                     )
             if image_files:
                 file_context += PROMPTS.images_analyzed_line.format(files=', '.join(image_files))
@@ -850,7 +859,7 @@ async def process_files(
                     except Exception as e:
                         runtime.logger.debug(f"temp.cleanup path={p} err={e}")
 
-            asyncio.create_task(
+            _spawn_reflection(runtime,
                 generate_and_save_thought(
                     memory_index=memory_index,
                     user_id=user_id,
@@ -863,6 +872,7 @@ async def process_files(
                     image_paths=(temp_paths + video_frame_paths) if (temp_paths or video_frame_paths) else None,
                     audio_paths=audio_paths if audio_paths else None,
                     cleanup_callback=_cleanup,
+                    conversation_context=simple_ctx,
                 )
             )
 
@@ -1024,11 +1034,11 @@ async def _compress_video(src_path: str, cache, user_id: str, filename: str) -> 
 def _has_supported_files(attachments: List) -> bool:
     for att in attachments:
         ext = os.path.splitext(att.filename.lower())[1]
-        if ext in ALLOWED_EXTENSIONS or (
+        if ext in config.files.allowed_extensions or (
             att.content_type
             and att.content_type.startswith("image/")
-            and ext in ALLOWED_IMAGE_EXTENSIONS
-        ) or ext in ALLOWED_AUDIO_EXTENSIONS or ext in ALLOWED_VIDEO_EXTENSIONS or (
+            and ext in config.files.allowed_image_extensions
+        ) or ext in config.files.allowed_audio_extensions or ext in config.files.allowed_video_extensions or (
             att.content_type and (att.content_type.startswith("audio/") or att.content_type.startswith("video/"))
         ) or is_document(att.filename, att.content_type):
             return True

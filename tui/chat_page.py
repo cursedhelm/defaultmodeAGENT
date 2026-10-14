@@ -1,12 +1,12 @@
 """Chat page — talk to a bot in-process via the PlatformAdapter/AgentRuntime hooks."""
 
-import io, contextlib, os, time, uuid, yaml
+import io, contextlib, os, time, uuid, yaml, asyncio
 from typing import Optional
 
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Checkbox, Input, Label, ListView, RichLog
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Button, Checkbox, Input, Label, ListView, RichLog, Select
 
 from tui.shared import (
     PATHS, STATE, SUPPORTED_APIS,
@@ -19,10 +19,11 @@ from tui.shared import (
     load_tui_names,
     save_tui_names,
 )
+from rich.text import Text
 from adapters.user_names import discord_user_id, indexed_user_names
 
 _NEW_USER = "__new__"
-_CHANNEL_ID = "tui-chat"
+_CHANNEL_ID = "tui-chat"  # compatibility for callers of the legacy direct dispatch hook
 
 
 def _discord_lookup(user_id: str, token: str) -> Optional[str]:
@@ -59,7 +60,7 @@ class ChatPage(Vertical):
     def compose(self) -> ComposeResult:
         yield Horizontal(
             # ── Left sidebar ────────────────────────────────────────────────
-            Vertical(
+            VerticalScroll(
                 Label("[bold]Bot[/bold]"),
                 ListView(id="chat-bot-list"),
                 Label("[bold]API[/bold]"),
@@ -72,19 +73,35 @@ class ChatPage(Vertical):
                 Input(placeholder="new user id...", id="chat-user-input"),
                 Button("Resolve Names", id="chat-resolve-btn", disabled=True),
                 Checkbox("Use display names", value=True, id="chat-use-names"),
-                Button("Connect", variant="success", id="chat-connect-btn", disabled=True),
+                Button("Add bot to room", variant="success", id="chat-connect-btn", disabled=True),
                 id="chat-sidebar",
             ),
             # ── Right panel ─────────────────────────────────────────────────
             Vertical(
+                Horizontal(
+                    Select([], prompt="Room", id="chat-room"),
+                    Input(placeholder="new room name", id="chat-room-name"),
+                    Button("Create", id="chat-room-create"),
+                    id="chat-room-row",
+                ),
+                Horizontal(
+                    Button("Remove", id="chat-room-remove"),
+                    Button("Disconnect", id="chat-disconnect"),
+                    Button("Stop", id="chat-stop"),
+                    Button("Older", id="chat-older"),
+                    id="chat-room-controls",
+                ),
+                Label("Room members", id="chat-members"),
                 Label(
                     "[dim]select bot + api + user, then connect[/dim]",
                     id="chat-status",
                 ),
-                RichLog(id="chat-log", highlight=True, markup=True, wrap=True),
+                RichLog(id="chat-log", markup=False, wrap=True),
+                Horizontal(Input(placeholder="reply message id (optional)", id="chat-reply"),
+                    Input(placeholder="attachment path (optional)", id="chat-attachment"), id="chat-media-row"),
                 Horizontal(
                     Input(
-                        placeholder="type a message...",
+                        placeholder="@BOT message, /help, or /agent BOT command...",
                         id="chat-input",
                         disabled=True,
                     ),
@@ -115,6 +132,18 @@ class ChatPage(Vertical):
 
         self.query_one("#chat-user-input", Input).display = False
 
+        from tui.chat_repository import ChatRepository
+        from tui.chat_environment import ChatEnvironment
+        from bot_config import config
+        self._environment = ChatEnvironment(ChatRepository(PATHS.cache_dir / "tui_environment" / "chat.sqlite3"), self._room_event,
+            max_chain_turns=config.tui.max_chain_turns, max_depth=config.tui.max_chain_depth,
+            max_pending=config.tui.max_pending_turns, turn_timeout=config.tui.turn_timeout_seconds)
+        self._room_id = self._environment.repository.create_room("general")["id"]
+        self._pending_connections = {}
+        self._initializers = set()
+        self._history_limit = 100
+        self._refresh_rooms()
+        self._show_room()
         self._populate_bots()
         self._populate_apis()
 
@@ -214,7 +243,7 @@ class ChatPage(Vertical):
     def on_resolve_pressed(self) -> None:
         if not self._selected_bot:
             return
-        self._set_status("[dim]resolving names from Discord...[/dim]")
+        self._set_status("resolving names from Discord...")
         self.query_one("#chat-resolve-btn", Button).disabled = True
         self._resolve_discord_names(self._selected_bot, list(self._cached_users), dict(self._tui_names))
 
@@ -229,7 +258,7 @@ class ChatPage(Vertical):
         if not token:
             self.app.call_from_thread(
                 self._set_status,
-                f"[bold]no token:[/bold] {token_key} not found in .env",
+                f"no token: {token_key} not found in .env",
             )
             self.app.call_from_thread(self._refresh_resolve_btn)
             return
@@ -257,7 +286,7 @@ class ChatPage(Vertical):
             return
         self._apply_users(self._cached_users, self._cached_counts, names, bot_name)
         self._set_status(
-            f"resolved [bold]{resolved}/{total}[/bold] names from Discord"
+            f"resolved {resolved}/{total} names from Discord"
             + (" (non-Discord IDs skipped)" if resolved < total else "")
         )
         self._refresh_resolve_btn()
@@ -271,9 +300,11 @@ class ChatPage(Vertical):
         self._selected_bot = event.item.value
         self._selected_user = None
         self._tui_names = {}
-        self._connected = False
-        self.query_one("#chat-input", Input).disabled = True
-        self.query_one("#chat-send-btn", Button).disabled = True
+        session = self._environment.sessions.get(self._selected_bot.casefold())
+        if session:
+            self._runtime, self._memory_index = session.runtime, session.memory_index
+            self._connected_bot = session.runtime.agent_name
+        self._refresh_room_controls()
         self._populate_users(self._selected_bot)
         self._refresh_resolve_btn()
         self._refresh_connect()
@@ -346,9 +377,11 @@ class ChatPage(Vertical):
     # ── Connect readiness ──────────────────────────────────────────────────────
 
     def _can_connect(self) -> bool:
-        return bool(self._selected_bot and self._selected_api and self._selected_user)
+        existing = hasattr(self, '_environment') and (self._selected_bot or '').casefold() in self._environment.sessions
+        return bool(self._selected_bot and self._selected_user and (self._selected_api or existing))
 
     def _refresh_connect(self) -> None:
+        self._refresh_room_controls()
         self.query_one("#chat-connect-btn", Button).disabled = not self._can_connect()
 
     def _resolved_name(self) -> str:
@@ -376,12 +409,23 @@ class ChatPage(Vertical):
     def on_connect_pressed(self) -> None:
         if not self._can_connect():
             return
-        if self._connected_bot and self._memory_index is not None:
-            STATE.unregister_live_context(self._connected_bot, self._memory_index)
-            self._connected_bot = None
-        self._connected = False
-        self._set_status("[dim]connecting...[/dim]")
-        self.query_one("#chat-connect-btn", Button).disabled = True
+        key = self._selected_bot.casefold()
+        session = self._environment.sessions.get(key)
+        if session:
+            try:
+                self._environment.repository.join(self._room_id, session.participant["id"])
+                self._show_room()
+                self._set_status(Text(f"@{session.participant['handle']} added using its existing API/model. Disconnect before changing its connection settings."))
+            except Exception as exc:
+                self._set_status(Text(str(exc)))
+            return
+        if key in self._pending_connections:
+            return
+        if not STATE.reserve_chat(self._selected_bot):
+            self._set_status("Stop this profile in Launch before connecting its writable memory to Chat.")
+            return
+        self._pending_connections[key] = self._room_id
+        self._set_status("connecting...")
         model = self._selected_model or get_default_model(self._selected_api)
         self._load_runtime(self._selected_bot, self._selected_api, model, self._selected_user)
 
@@ -391,19 +435,36 @@ class ChatPage(Vertical):
         from logger import BotLogger
         from memory import UserMemoryIndex
 
+        lease = None
         try:
+            from tui.shared import check_pid_running
+            pid_path = PATHS.bot_pid(bot_name)
+            if pid_path.exists() and check_pid_running(int(pid_path.read_text().strip())):
+                raise RuntimeError("This agent profile is already running outside Chat; stop it before connecting.")
+            from runtime_lease import RuntimeLease
+            lease = RuntimeLease(PATHS.cache_dir / bot_name / 'runtime.lock')
             runtime = TUIRuntime(bot_name, api_type, model)
+            runtime.lease = lease
             memory_index = UserMemoryIndex(
                 f"{bot_name}/memory_index",
                 logger=BotLogger(bot_name),
+                max_tokens=runtime.settings.search.max_tokens,
+                context_chunks=runtime.settings.search.context_chunks,
             )
             prompt_path = PATHS.bot_prompts(bot_name)
             with open(prompt_path / "prompt_formats.yaml", "r", encoding="utf-8") as fh:
                 prompt_formats = yaml.safe_load(fh)
             with open(prompt_path / "system_prompts.yaml", "r", encoding="utf-8") as fh:
                 system_prompts = yaml.safe_load(fh)
+            if self._environment._closing:
+                asyncio.run(runtime.close())
+                memory_index.close()
+                lease.close()
+                return
         except Exception as exc:
-            self.app.call_from_thread(self._on_connect_failed, str(exc))
+            if lease:
+                lease.close()
+            self.app.call_from_thread(self._on_connect_failed, str(exc), bot_name)
             return
 
         self.app.call_from_thread(
@@ -414,60 +475,154 @@ class ChatPage(Vertical):
             system_prompts,
         )
 
-    def _on_connect_failed(self, err: str) -> None:
-        self._set_status(f"[bold]connect failed:[/bold] {err}")
+    def _on_connect_failed(self, err: str, bot_name=None) -> None:
+        if bot_name:
+            self._pending_connections.pop(bot_name.casefold(), None)
+            STATE.release_chat_reservation(bot_name)
+        self._set_status(f"connect failed: {err}")
         self.query_one("#chat-connect-btn", Button).disabled = False
 
     def _on_connect_ready(self, runtime, memory_index, prompt_formats, system_prompts) -> None:
         from adapters.tui_adapter import TUIAdapter
         from attention import snapshot_theme_cache
 
-        if runtime.agent_name != self._selected_bot:
-            return
-
-        log = self.query_one("#chat-log", RichLog)
-        bot_label = runtime.agent_name
-
-        def _on_send(channel_id: str, text: str) -> None:
-            log.write(f"[bold]{bot_label}:[/bold] {text}\n")
-
-        if self._connected_bot and self._memory_index is not None:
-            STATE.unregister_live_context(self._connected_bot, self._memory_index)
-
-        self._adapter = TUIAdapter(_on_send)
-        self._runtime = runtime
-        self._memory_index = memory_index
-        self._prompt_formats = prompt_formats
-        self._system_prompts = system_prompts
-        self._connected = True
-        self._connected_bot = runtime.agent_name
+        room_id = self._pending_connections.pop(runtime.agent_name.casefold(), self._room_id)
+        session = self._environment.register(runtime, memory_index, prompt_formats, system_prompts)
+        session.ready.clear()
+        session.state = 'initializing'
+        self._runtime, self._memory_index = runtime, memory_index
+        self._adapter = TUIAdapter(lambda *_: None)
+        self._prompt_formats, self._system_prompts = prompt_formats, system_prompts
+        self._connected, self._connected_bot = True, runtime.agent_name
         self._sync_user_names()
-        STATE.register_live_context(
-            self._connected_bot,
-            memory_index,
-            runtime=runtime,
-            user_id=self._selected_user,
-            theme_provider=lambda: snapshot_theme_cache(memory_index),
-        )
-
-        model = self._selected_model or get_default_model(self._selected_api)
-        display = self._resolved_name()
-        self._set_status(
-            f"[bold]connected[/bold]  "
-            f"bot=[bold]{runtime.agent_name}[/bold]  "
-            f"api={self._selected_api}  "
-            f"model={model}  "
-            f"user=[bold]{display}[/bold]"
-        )
-
-        self.query_one("#chat-input", Input).disabled = False
-        self.query_one("#chat-send-btn", Button).disabled = False
+        try:
+            self._environment.repository.join(room_id, session.participant["id"])
+        except Exception as exc:
+            self._set_status(Text(str(exc)))
+        STATE.register_live_context(runtime.agent_name, memory_index, runtime=runtime,
+            user_id=self._selected_user, theme_provider=lambda: snapshot_theme_cache(memory_index))
+        STATE.release_chat_reservation(runtime.agent_name)
+        self._initialize_session(session)
+        self._show_room()
         self.query_one("#chat-connect-btn", Button).disabled = False
-        self.query_one("#chat-input", Input).focus()
 
-    def on_unmount(self) -> None:
-        if self._connected_bot and self._memory_index is not None:
-            STATE.unregister_live_context(self._connected_bot, self._memory_index)
+    @work()
+    async def _initialize_session(self, session):
+        task = asyncio.current_task()
+        self._initializers.add(task)
+        try:
+            await session.runtime.initialize_processors(session.memory_index, session.prompt_formats, session.system_prompts)
+            self._set_status(Text(f"@{session.participant['handle']} ready. Background controls: /agent {session.participant['handle']} dmn|reader start"))
+        except Exception as exc:
+            self._set_status(Text(f"Background initialization failed: {exc}"))
+        finally:
+            self._initializers.discard(task)
+            session.ready.set()
+            session.state = 'idle'
+            self._refresh_room_controls()
+
+    @on(Button.Pressed, '#chat-disconnect')
+    @work()
+    async def _disconnect_bot(self):
+        session = self._environment.sessions.get((self._selected_bot or '').casefold())
+        if session:
+            await session.ready.wait()
+            await self._environment.disconnect(session.runtime.agent_name)
+            STATE.unregister_live_context(session.runtime.agent_name, session.memory_index)
+            self._runtime = self._memory_index = self._adapter = None
+            self._connected_bot = None
+            self._show_room()
+
+    async def shutdown(self):
+        for task in tuple(self._initializers):
+            task.cancel()
+        if self._initializers:
+            await asyncio.gather(*tuple(self._initializers), return_exceptions=True)
+        await self._environment.close()
+        for profile in self._pending_connections:
+            STATE.release_chat_reservation(profile)
+        for session in self._environment.sessions.values():
+            STATE.unregister_live_context(session.runtime.agent_name, session.memory_index)
+
+    async def on_unmount(self):
+        await self.shutdown()
+
+    def _refresh_rooms(self):
+        rooms = self._environment.repository.rooms()
+        widget = self.query_one("#chat-room", Select)
+        widget.set_options([(f"#{r['name']} ({r['kind']})",r['id']) for r in rooms])
+        widget.value = self._room_id
+
+    @on(Select.Changed, "#chat-room")
+    def _room_selected(self, event):
+        if not hasattr(self, "_environment") or event.value is Select.BLANK:
+            return
+        self._room_id = str(event.value)
+        self._history_limit = 100
+        self._show_room()
+
+    @on(Button.Pressed, "#chat-room-create")
+    def _create_room(self):
+        try:
+            self._room_id = self._environment.repository.create_room(self.query_one("#chat-room-name", Input).value)['id']
+            self.query_one("#chat-room-name", Input).value = ""
+            self._refresh_rooms()
+            self._show_room()
+        except Exception as exc:
+            self._set_status(Text(str(exc)))
+
+    @on(Button.Pressed, "#chat-room-remove")
+    def _remove_from_room(self):
+        session = self._environment.sessions.get((self._selected_bot or "").casefold())
+        if session:
+            self._environment.repository.leave(self._room_id, session.participant['id'])
+            self._show_room()
+
+    @on(Button.Pressed, "#chat-stop")
+    def _stop_room(self):
+        self._environment.stop(self._room_id)
+
+    @on(Button.Pressed, "#chat-older")
+    def _older_history(self):
+        self._history_limit += 100
+        self._show_room()
+
+    def _refresh_room_controls(self):
+        if not hasattr(self, "_environment"):
+            return
+        members = self._environment.repository.members(self._room_id)
+        status = []
+        for participant in members:
+            session = self._environment.sessions.get((participant['profile'] or '').casefold())
+            state = session.state if session else 'offline' if participant['kind'] == 'agent' else 'human'
+            status.append(f"@{participant['handle']} ({state})")
+        self.query_one("#chat-members", Label).update(Text('Members: ' + ', '.join(status)))
+        self._connected = bool(self._environment.connected_members(self._room_id))
+        self.query_one("#chat-input", Input).disabled = not bool(self._selected_user)
+        self.query_one("#chat-send-btn", Button).disabled = not bool(self._selected_user)
+
+    def _render_event(self, event):
+        label = event.get('author_name', 'System')
+        prefix = f"[{event['id'][:8]}] " if event.get('id') else ''
+        kind = ' (private command result)' if event['kind'] == 'command_result' else ''
+        self.query_one("#chat-log", RichLog).write(Text(f"{prefix}{label}{kind}: {event['content']}\n"))
+
+    def _show_room(self):
+        if not hasattr(self, "_environment"):
+            return
+        log = self.query_one("#chat-log", RichLog)
+        log.clear()
+        for event in reversed(self._environment.repository.timeline(self._room_id,self._history_limit)):
+            self._render_event(event)
+        self._refresh_room_controls()
+
+    def _room_event(self, event):
+        if event['kind'] == 'membership':
+            if hasattr(self, '_room_id'):
+                self._refresh_rooms()
+                self._refresh_room_controls()
+        elif event.get('room_id') == self._room_id:
+            self._render_event(event)
 
     # ── Send flow ──────────────────────────────────────────────────────────────
 
@@ -480,22 +635,38 @@ class ChatPage(Vertical):
         self._do_send()
 
     def _do_send(self) -> None:
-        if not self._connected or not self._selected_user or self._connected_bot != self._selected_bot:
+        if not self._selected_user:
             return
         inp = self.query_one("#chat-input", Input)
         text = inp.value.strip()
         if not text:
             return
         inp.value = ""
-        inp.disabled = True
-        self.query_one("#chat-send-btn", Button).disabled = True
+        reply = self.query_one("#chat-reply", Input).value.strip() or None
+        attachment = self.query_one("#chat-attachment", Input).value.strip() or None
+        self.query_one("#chat-reply", Input).value = ""
+        self.query_one("#chat-attachment", Input).value = ""
+        self._send_to_room(self._room_id, self._selected_user, self._resolved_name(), text, reply, attachment)
 
-        display = self._resolved_name()
-        self.query_one("#chat-log", RichLog).write(f"[bold]{display}:[/bold] {text}\n")
-        self._dispatch(
-            text, self._selected_user, display, self._adapter, self._runtime,
-            self._memory_index, self._prompt_formats, self._system_prompts,
-        )
+    @work()
+    async def _send_to_room(self, room_id, user_id, display, text, reply, attachment):
+        try:
+            repo = self._environment.repository
+            repo.ensure_participant(user_id, display)
+            repo.join(room_id, user_id)
+            if reply:
+                matches = repo.query("SELECT id FROM messages WHERE room_id=? AND substr(id,1,?)=?", (room_id,len(reply),reply))
+                if len(matches) != 1:
+                    raise ValueError("reply ID must identify one message in this room")
+                reply = matches[0]['id']
+            attachments = []
+            if attachment:
+                from bot_config import config
+                attachments.append(await asyncio.to_thread(repo.add_attachment, attachment, config.tui.max_attachment_bytes))
+            await self._environment.publish(room_id,user_id,text,reply_id=reply,attachment_ids=attachments)
+            self._refresh_room_controls()
+        except Exception as exc:
+            self._set_status(Text(str(exc)))
 
     @work()
     async def _dispatch(self, text: str, user_id: str, display: str, adapter, runtime,
@@ -535,5 +706,5 @@ class ChatPage(Vertical):
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
-    def _set_status(self, text: str) -> None:
-        self.query_one("#chat-status", Label).update(text)
+    def _set_status(self, text: str | Text) -> None:
+        self.query_one("#chat-status", Label).update(Text(text) if isinstance(text, str) else text)

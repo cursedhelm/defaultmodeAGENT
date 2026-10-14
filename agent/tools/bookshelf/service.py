@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import math
 import os
 from pathlib import Path
 from typing import Any
+from embedding_service import EmbeddingService, resolve_profile
 
 from .converter import (
     EPUB_CONVERSION_VERSION,
@@ -22,9 +22,7 @@ from .repository import BookshelfRepository
 class BookshelfService:
     """Owns one agent's managed library, index, and restart-safe reader cursor."""
 
-    EMBEDDING_VERSION = "bookshelf-chunks-v1"
-
-    def __init__(self, root: str | Path, repository: BookshelfRepository, embedder, config, logger=None):
+    def __init__(self, root: str | Path, repository: BookshelfRepository, embedder, config, logger=None, embedding_config=None):
         self.root = Path(root).resolve()
         self.books_dir = self.root / "books"
         self.inbox_dir = self.root / "inbox"
@@ -33,14 +31,21 @@ class BookshelfService:
         self.config = config
         self.logger = logger
         self._ingest_lock = asyncio.Lock()
+        self.embedding_config = embedding_config
+        self._shared_embedder = None
+
+    @property
+    def embeddings(self):
+        profile = resolve_profile(self.config, self.embedding_config)
+        if (self._shared_embedder is None or self._shared_embedder.profile != profile
+                or self._shared_embedder.embedder is not self.embedder):
+            self._shared_embedder = EmbeddingService(profile, self.embedder)
+        return self._shared_embedder
 
     @property
     def embedding_profile(self) -> tuple[str, str, str]:
-        return (
-            self.config.embedding_provider,
-            self.config.embedding_model,
-            self.EMBEDDING_VERSION,
-        )
+        shared = self.embeddings
+        return shared.profile.provider, shared.profile.model, shared.version + ':document'
 
     async def initialize(self) -> None:
         self.books_dir.mkdir(parents=True, exist_ok=True)
@@ -86,7 +91,12 @@ class BookshelfService:
                 # events and cursors refer to them. Source markers let us enrich
                 # those chunks with accurate page/section locators in place.
                 rebuilt_chunks = refresh_epub_chunks(cleaned_markdown, old_chunks)
-                embeddings = await self._embed_many([chunk.text for chunk in rebuilt_chunks])
+                embeddings = {}
+                try:
+                    for offset in range(0, len(rebuilt_chunks), self.config.embedding_batch_size):
+                        embeddings.update(await self._embed_reading_chunks(rebuilt_chunks[offset:offset + self.config.embedding_batch_size]))
+                except Exception as exc:
+                    self._log('warning', f'Bookshelf source cleanup succeeded; vector upgrade pending: {exc}')
                 temporary = markdown_path.with_suffix(".md.tmp")
                 await asyncio.to_thread(temporary.write_text, cleaned_markdown + "\n", "utf-8")
                 await asyncio.to_thread(os.replace, temporary, markdown_path)
@@ -95,11 +105,12 @@ class BookshelfService:
                         **book.metadata,
                         **converted.metadata,
                         "conversion_version": EPUB_CONVERSION_VERSION,
+                        "embedding_status": "ready" if len(embeddings) == len(rebuilt_chunks) else "pending",
                     }
                 })
                 await asyncio.to_thread(
                     self.repository.upgrade_chunks_in_place,
-                    updated, rebuilt_chunks, self.embedding_profile, embeddings,
+                    updated, rebuilt_chunks, self.embedding_profile, None, passage_embeddings=embeddings,
                 )
                 upgraded.append(self.repository.get_book(book.id) or updated)
                 self._log(
@@ -180,21 +191,28 @@ class BookshelfService:
             chunks = chunk_markdown(markdown, book.id, self.config.chunk_target_tokens)
             if not chunks:
                 raise ValueError("document conversion produced no reading chunks")
-            embeddings = await self._embed_many([chunk.text for chunk in chunks])
             requested_title = book.metadata.get("requested_title")
             requested_author = book.metadata.get("requested_author")
             updated = book.model_copy(update={
                 "title": requested_title or converted.title,
                 "author": requested_author or converted.author,
-                "metadata": {**converted.metadata, **book.metadata},
+                "metadata": {**converted.metadata, **book.metadata, "embedding_status": "pending"},
                 "chunk_count": len(chunks),
                 "status": "ready",
                 "error": None,
             })
             await asyncio.to_thread(
                 self.repository.finish_ingestion, updated, chunks, converted.assets,
-                self.embedding_profile, embeddings,
+                self.embedding_profile, None,
             )
+            try:
+                for offset in range(0, len(chunks), self.config.embedding_batch_size):
+                    embeddings = await self._embed_reading_chunks(chunks[offset:offset + self.config.embedding_batch_size])
+                    await asyncio.to_thread(self.repository.put_passage_embeddings, self.embedding_profile, embeddings)
+                self.repository.set_embedding_state(book.id, 'ready')
+            except Exception as exc:
+                self.repository.set_embedding_state(book.id, 'pending', str(exc))
+                self._log('warning', f'Bookshelf readable; vector indexing pending for {updated.title}: {exc}')
             self._log("info", f"Bookshelf indexed {updated.title}: {len(chunks)} chunks")
             return self.repository.get_book(book.id) or updated
         except Exception as exc:
@@ -202,23 +220,28 @@ class BookshelfService:
             self._log("error", f"Bookshelf ingestion failed for {book.title}: {exc}")
             return self.repository.get_book(book.id) or book
 
-    async def _embed_many(self, texts: list[str]) -> list[list[float]]:
-        values: list[list[float]] = []
-        for offset in range(0, len(texts), self.config.embedding_batch_size):
-            batch = texts[offset:offset + self.config.embedding_batch_size]
-            result = await self.embedder(
-                batch, provider=self.config.embedding_provider,
-                model=self.config.embedding_model,
-                max_tokens=self.config.max_embed_tokens,
-            )
-            if len(result) != len(batch):
-                raise ValueError("embedding provider returned an unexpected vector count")
-            for vector in result:
-                clean = [float(value) for value in vector]
-                if not clean or any(not math.isfinite(value) for value in clean):
-                    raise ValueError("embedding provider returned an invalid vector")
-                values.append(clean)
-        return values
+    async def _embed_reading_chunks(self, chunks) -> dict:
+        sets = await self.embeddings.sets([chunk.text for chunk in chunks], task='document', priority=1)
+        return {chunk.id: passages for chunk, passages in zip(chunks, sets)}
+
+    async def reindex_book(self, book_id):
+        """Resume derivative indexing without conversion or reading-state changes."""
+        book = self.repository.get_book(book_id)
+        if book is None or book.status != 'ready':
+            raise ValueError('A ready book is required for vector reindexing')
+        chunks = await asyncio.to_thread(self.repository.chunks_for_book, book_id)
+        existing = await asyncio.to_thread(self.repository.get_passage_embeddings,
+                                          [chunk.id for chunk in chunks], *self.embedding_profile)
+        missing = [chunk for chunk in chunks if chunk.id not in existing]
+        try:
+            for offset in range(0, len(missing), self.config.embedding_batch_size):
+                generated = await self._embed_reading_chunks(missing[offset:offset + self.config.embedding_batch_size])
+                await asyncio.to_thread(self.repository.put_passage_embeddings, self.embedding_profile, generated)
+            self.repository.set_embedding_state(book_id, 'ready')
+        except Exception as exc:
+            self.repository.set_embedding_state(book_id, 'pending', str(exc))
+            raise
+        return self.repository.get_book(book_id)
 
     async def search_chunks(self, query: str, chunks, limit: int) -> list[tuple[Any, float]]:
         if not chunks or limit <= 0:
@@ -235,15 +258,18 @@ class BookshelfService:
             return []
         ranked_input = [(chunk, lexical_by_id.get(chunk.id, 0.0)) for chunk in candidates]
         try:
-            query_vector = await self.embedder(
-                query, provider=self.config.embedding_provider,
-                model=self.config.embedding_model,
-                max_tokens=self.config.max_embed_tokens,
-            )
+            query_vector = (await self.embeddings.sets([query], task='query'))[0]
             vectors = await asyncio.to_thread(
-                self.repository.get_embeddings, [chunk.id for chunk in candidates],
+                self.repository.get_passage_embeddings, [chunk.id for chunk in candidates],
                 *self.embedding_profile,
             )
+            missing = [chunk for chunk in candidates if chunk.id not in vectors][:getattr(self.config, 'embedding_search_max_chunks', 8)]
+            if missing:
+                generated = await self._embed_reading_chunks(missing)
+                await asyncio.to_thread(self.repository.put_passage_embeddings, self.embedding_profile, generated)
+                vectors.update(generated)
+            vectors = {chunk_id: [passage['vector'] for passage in passages]
+                       for chunk_id, passages in vectors.items()}
         except Exception as exc:
             self._log("warning", f"Bookshelf semantic search degraded to BM25: {exc}")
             query_vector, vectors = None, {}

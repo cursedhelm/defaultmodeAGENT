@@ -6,8 +6,8 @@ from rich.text import Text
 
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, ScrollableContainer
-from textual.widgets import Label, ListView, Input, Button, RichLog
+from textual.containers import Horizontal, Vertical, VerticalScroll, ScrollableContainer
+from textual.widgets import Label, ListView, Input, Button, RichLog, Select, Collapsible
 
 from tui.shared import (
     SCRIPT_DIR, STATE, PATHS, SUPPORTED_APIS, BotInstance,
@@ -15,6 +15,7 @@ from tui.shared import (
     get_api_env_key, get_models_for_api, SelectableItem,
     check_pid_running,
 )
+from tui.embedding_service import preferred_profile, load_profile, save_profile, check_profile, EmbeddingServer
 
 LOG_READ_BYTES = 4096
 def _write_process_log(log: RichLog, text: str) -> None:
@@ -83,7 +84,7 @@ class BotInstanceCard(Vertical):
 class LaunchPage(Vertical):
     def compose(self) -> ComposeResult:
         yield Horizontal(
-            Vertical(
+            VerticalScroll(
                 Horizontal(
                     Vertical(
                         Label("[bold]Bot[/bold]"),
@@ -120,6 +121,33 @@ class LaunchPage(Vertical):
                     Button("Stop All", variant="error", id="stop-all-btn"),
                     id="launch-buttons",
                 ),
+                Collapsible(
+                    Horizontal(
+                        Vertical(Label('Provider'),
+                            Select([('llama.cpp', 'llama-server'), ('Ollama', 'ollama'), ('OpenAI', 'openai'),
+                            ('OpenRouter', 'openrouter'), ('vLLM', 'vllm'), ('Unsloth', 'unsloth')],
+                            value='llama-server', allow_blank=False, id='embed-provider'), classes='embedding-provider'),
+                        Vertical(Label('Model'),
+                            Select([('EmbeddingGemma 2', preferred_profile().model)], value=preferred_profile().model,
+                            allow_blank=False, id='embed-model-select'), classes='embedding-model'),
+                        classes='embedding-field-row'),
+                    Input(value=preferred_profile().model, placeholder='or type embedding model', id='embed-model'),
+                    Label('Endpoint'),
+                    Input(value=preferred_profile().api_base, placeholder='Embedding endpoint (separate from chat)', id='embed-base'),
+                    Horizontal(Button('Check', id='embed-check'), Button('Save', id='embed-save'), id='embed-buttons', classes='embedding-buttons'),
+                    Horizontal(Button('Start server', id='embed-start'), Button('Stop server', id='embed-stop'), id='embed-server-buttons', classes='embedding-buttons'),
+                    Label('Choose a bot; saved profiles apply to new Chat and Discord connections.', id='embed-status'),
+                    Collapsible(
+                        Label('Hugging Face repository:quantization'),
+                        Input(value=preferred_profile().hf_repo, placeholder='Model to download', id='embed-hf'),
+                        Label('Launcher executable'),
+                        Input(value='llama', placeholder='llama executable or full path', id='embed-executable'),
+                        Label('Maximum embedding input tokens'),
+                        Input(value=str(preferred_profile().max_embed_tokens), type='integer', id='embed-tokens'),
+                        Label('Embedding passage tokens (reading chunks stay larger)'),
+                        Input(value=str(preferred_profile().passage_tokens), type='integer', id='embed-passages'),
+                        title='Server settings', collapsed=True, id='embed-advanced', classes='embedding-collapse'),
+                    title='Embedding model', collapsed=True, id='embed-panel', classes='embedding-collapse'),
                 id="config-panel",
             ),
             Vertical(
@@ -132,6 +160,8 @@ class LaunchPage(Vertical):
         )
 
     def on_mount(self):
+        self._embedding_profile = preferred_profile()
+        self._embedding_server = EmbeddingServer()
         self._populate_bots()
         self._populate_apis()
         self._populate_dmn_apis()
@@ -203,8 +233,145 @@ class LaunchPage(Vertical):
     async def on_bot_selected(self, event: ListView.Selected):
         if isinstance(event.item, SelectableItem):
             STATE.selected_bot = event.item.value
+            try:
+                self._set_embedding_profile(load_profile(PATHS.cache_dir, STATE.selected_bot))
+            except Exception as exc:
+                self._embedding_status(f'Cannot load embedding profile: {exc}')
             self._update_summary()
             self.app.update_global_status()
+
+    def _embedding_status(self, value):
+        self.query_one('#embed-status', Label).update(Text(value))
+
+    def _set_embedding_profile(self, profile):
+        self._embedding_profile = profile
+        self._embedding_form_provider = profile.provider
+        self.query_one('#embed-provider', Select).value = profile.provider
+        choice = self.query_one('#embed-model-select', Select)
+        choice.set_options([(profile.model, profile.model)])
+        choice.value = profile.model
+        for key, value in (('model', profile.model), ('base', profile.api_base),
+                           ('hf', profile.hf_repo), ('executable', profile.executable),
+                           ('tokens', str(profile.max_embed_tokens)), ('passages', str(profile.passage_tokens))):
+            self.query_one('#embed-' + key, Input).value = value
+        self._embedding_status('Profile loaded. Check verifies actual batch embeddings. Save or Launch Bot applies it.')
+
+    def _read_embedding_profile(self):
+        from bot_config import EmbeddingConfig
+        values = self._embedding_profile.model_dump()
+        values.update(enabled=True, provider=self.query_one('#embed-provider', Select).value,
+                      model=self.query_one('#embed-model', Input).value.strip(),
+                      api_base=self.query_one('#embed-base', Input).value.strip(),
+                      hf_repo=self.query_one('#embed-hf', Input).value.strip(),
+                      max_embed_tokens=int(self.query_one('#embed-tokens', Input).value),
+                      passage_tokens=int(self.query_one('#embed-passages', Input).value),
+                      executable=self.query_one('#embed-executable', Input).value.strip())
+        if not values['model']:
+            raise ValueError('Enter an embedding model')
+        if any(values[key] != getattr(self._embedding_profile, key) for key in ('model', 'provider', 'api_base', 'hf_repo')):
+            values['dimensions'] = None
+        return EmbeddingConfig.model_validate(values)
+
+    @on(Select.Changed, '#embed-model-select')
+    def on_embedding_model(self, event):
+        if event.value is not Select.BLANK:
+            self.query_one('#embed-model', Input).value = str(event.value)
+
+    @on(Select.Changed, '#embed-provider')
+    def on_embedding_provider(self, event):
+        if not hasattr(self, '_embedding_profile'):
+            return
+        self.query_one('#embed-start', Button).disabled = event.value != 'llama-server'
+        if event.value != getattr(self, '_embedding_form_provider', self._embedding_profile.provider):
+            defaults = {'ollama': ('all-minilm:latest', 'http://localhost:11434'),
+                        'llama-server': (preferred_profile().model, preferred_profile().api_base),
+                        'openai': ('text-embedding-3-small', 'https://api.openai.com'),
+                        'openrouter': ('openai/text-embedding-3-small', 'https://openrouter.ai/api')}
+            if event.value in defaults:
+                model, base = defaults[event.value]
+                self.query_one('#embed-model', Input).value = model
+                self.query_one('#embed-base', Input).value = base
+                self.query_one('#embed-tokens', Input).value = '160' if event.value == 'ollama' else '2048'
+        self._embedding_form_provider = event.value
+
+    def _save_embedding(self):
+        if not STATE.selected_bot:
+            raise ValueError('Select a bot first')
+        profile = self._read_embedding_profile()
+        save_profile(PATHS.cache_dir, STATE.selected_bot, profile)
+        self._embedding_profile = profile
+        self._embedding_status('Saved for new connections. Restart existing bots to apply; shared todos use the selected embedding profile.')
+
+    @on(Button.Pressed, '#embed-save')
+    def on_embedding_save(self):
+        try:
+            self._save_embedding()
+        except Exception as exc:
+            self._embedding_status(str(exc))
+
+    @on(Button.Pressed, '#embed-check')
+    @work()
+    async def on_embedding_check(self):
+        button = self.query_one('#embed-check', Button)
+        button.disabled = True
+        try:
+            profile = self._read_embedding_profile()
+            self._embedding_status('Checking embedding endpoint...')
+            result = await check_profile(profile)
+            if self._read_embedding_profile() != profile:
+                return
+            if result['models']:
+                choice = self.query_one('#embed-model-select', Select)
+                choice.set_options([(model, model) for model in result['models']])
+                if profile.model in result['models']:
+                    choice.value = profile.model
+            if result['available']:
+                profile.dimensions = result['dimensions']
+                self._embedding_profile = profile
+            self._embedding_status(result['message'])
+        except Exception as exc:
+            self._embedding_status(f'Unavailable: {exc}')
+        finally:
+            button.disabled = False
+
+    @on(Button.Pressed, '#embed-start')
+    @work()
+    async def on_embedding_start(self):
+        button = self.query_one('#embed-start', Button)
+        button.disabled = True
+        try:
+            profile = self._read_embedding_profile()
+            path = PATHS.cache_dir / 'tui_environment' / 'embedding_server.log'
+            await self._embedding_server.start(profile, path)
+            self._embedding_status(f'Server starting; first use can download model weights. Output: {path}')
+            for _ in range(60):
+                if self._embedding_server.process.returncode is not None:
+                    raise RuntimeError(f'Server exited; inspect {path}')
+                try:
+                    result = await check_profile(profile)
+                    if result['available']:
+                        if self._read_embedding_profile() == profile:
+                            profile.dimensions = result['dimensions']
+                            self._embedding_profile = profile
+                        self._embedding_status(result['message'])
+                        return
+                except (OSError, asyncio.TimeoutError, RuntimeError):
+                    pass
+                await asyncio.sleep(1)
+            self._embedding_status(f'Server still starting. Use Check when ready; output: {path}')
+        except Exception as exc:
+            self._embedding_status(str(exc))
+        finally:
+            button.disabled = False
+
+    @on(Button.Pressed, '#embed-stop')
+    async def on_embedding_stop(self):
+        await self._embedding_server.stop()
+        self._embedding_status('Stopped the server started by this TUI. External servers are managed separately.')
+
+    async def shutdown_embedding(self):
+        if hasattr(self, '_embedding_server'):
+            await self._embedding_server.stop()
 
     @on(ListView.Selected, "#api-list")
     async def on_api_selected(self, event: ListView.Selected):
@@ -308,6 +475,14 @@ class LaunchPage(Vertical):
         if not STATE.selected_bot or not STATE.selected_api:
             return
         if STATE.is_bot_running(STATE.selected_bot):
+            return
+        if STATE.is_chat_hosted(STATE.selected_bot):
+            self.app.notify("This profile is connected in Chat. Close its local runtime before launching Discord.", severity="warning")
+            return
+        try:
+            self._save_embedding()
+        except Exception as exc:
+            self._embedding_status(str(exc))
             return
         instance = BotInstance(
             bot_name=STATE.selected_bot,

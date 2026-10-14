@@ -113,9 +113,9 @@ class TodoService:
 
         if selected is None:
             try:
-                vectors = await self.embeddings.get_many([clean, *[item.text for item in todo.items]])
+                vectors = await self.embeddings.get_sets([clean, *[item.text for item in todo.items]])
                 scored = sorted(
-                    zip(todo.items, (self.embeddings.cosine(vectors[0], vector) for vector in vectors[1:])),
+                    zip(todo.items, (self.embeddings.similarity(vectors[0], vector, symmetric=True) for vector in vectors[1:])),
                     key=lambda pair: pair[1], reverse=True,
                 )
             except Exception:
@@ -188,9 +188,9 @@ class TodoService:
                 ordered = [(item.id, None) for item in retained]
             else:
                 try:
-                    vectors = await self.embeddings.get_many([todo.goal, *[item.text for item in todo.items]])
+                    vectors = await self.embeddings.get_sets([todo.goal, *[item.text for item in todo.items]])
                     scored = [
-                        (item.id, self.embeddings.cosine(vectors[0], vector), item.created_at)
+                        (item.id, self.embeddings.similarity(vectors[0], vector), item.created_at)
                         for item, vector in zip(todo.items, vectors[1:])
                     ]
                     scored.sort(key=lambda row: (row[1], row[2]), reverse=True)

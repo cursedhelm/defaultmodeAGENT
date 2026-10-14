@@ -291,6 +291,27 @@ class TodoRepository:
             return None
         return [float(value) for value in vector]
 
+    def get_passage_set(self, text, version):
+        key = hashlib.sha256((version + '\0' + text).encode()).hexdigest()
+        with self._lock, self._connect() as connection:
+            connection.execute('CREATE TABLE IF NOT EXISTS todo_passage_sets (cache_key TEXT PRIMARY KEY, profile TEXT NOT NULL, passages_json TEXT NOT NULL)')
+            row = connection.execute('SELECT passages_json FROM todo_passage_sets WHERE cache_key=?', (key,)).fetchone()
+        return json.loads(row['passages_json']) if row else None
+
+    def put_passage_set(self, text, version, passages):
+        key = hashlib.sha256((version + '\0' + text).encode()).hexdigest()
+        position = 0
+        for ordinal, passage in enumerate(passages):
+            if passage['ordinal'] != ordinal or passage['start_char'] != position or passage['end_char'] <= position:
+                raise ValueError('Passage ranges must cover their source')
+            position = passage['end_char']
+        if position != len(text):
+            raise ValueError('Passage ranges must cover their source')
+        with self._lock, self._connect() as connection:
+            connection.execute('CREATE TABLE IF NOT EXISTS todo_passage_sets (cache_key TEXT PRIMARY KEY, profile TEXT NOT NULL, passages_json TEXT NOT NULL)')
+            connection.execute('INSERT OR REPLACE INTO todo_passage_sets VALUES (?, ?, ?)',
+                               (key, version, json.dumps(passages)))
+
     def put_embedding(
         self,
         provider: str,
@@ -351,7 +372,7 @@ class TodoRepository:
         with self._lock, self._connect() as connection:
             connection.execute("DELETE FROM todo_metadata WHERE key=?", (key,))
 
-    def get_or_create_runtime_profile(self, requested: dict) -> dict:
+    def get_or_create_runtime_profile(self, requested: dict, *, embedding_override=False) -> dict:
         """The first bot establishes shared ranking semantics for every bot process."""
         key = "todo:runtime_profile:v1"
         encoded = json.dumps(requested, sort_keys=True, separators=(",", ":"))
@@ -371,4 +392,16 @@ class TodoRepository:
                 raise RuntimeError("stored todo runtime profile is invalid") from exc
             if not isinstance(profile, dict):
                 raise RuntimeError("stored todo runtime profile is invalid")
+            if embedding_override:
+                for field in ('embedding_provider', 'embedding_model', 'embedding_api_base', 'embedding_revision', 'max_embed_tokens'):
+                    if field in requested:
+                        profile[field] = requested[field]
+                    else:
+                        profile.pop(field, None)
+                connection.execute('UPDATE todo_metadata SET value=? WHERE key=?',
+                    (json.dumps(profile, sort_keys=True), key))
+            if profile.get('algorithm') != requested.get('algorithm'):
+                profile['algorithm'] = requested['algorithm']
+                connection.execute('UPDATE todo_metadata SET value=? WHERE key=?',
+                    (json.dumps(profile, sort_keys=True), key))
             return profile
