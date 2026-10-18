@@ -1,26 +1,36 @@
-import os, json, base64, asyncio, logging, mimetypes, time, inspect, re
+"""Validated, stateful defaults and stateless execution for eight LLM providers.
+
+Models live in api_schema; this module keeps the complete request flow together:
+configuration -> media -> provider transport/tool rounds -> observation -> embeddings.
+"""
+
+import argparse
+import asyncio
+import base64
+import inspect
+import json
+import logging
+import mimetypes
+import os
+import re
+import time
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from io import BytesIO
-from datetime import datetime, timezone
-from typing import List, Tuple, Optional, Dict, Any
-from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
-import openai
-import anthropic
-from google import genai
-from google.genai import types
-
-from PIL import Image
-from dotenv import load_dotenv
-from colorama import Fore, init as color_init
-from pydantic import BaseModel, Field
-
-from tokenizer import count_tokens, calculate_image_tokens
-from embedding_preparation import prepare_embedding_inputs
 from api_schema import (
+    PROVIDERS,
+    APIState,
     MediaPart,
+    OpenAIModelCapabilities,
+    PreparedMedia,
     ProviderConfig,
     ProviderOptions,
+    ProviderRequest,
     ProviderResponse,
     ReasoningConfig,
     SamplingConfig,
@@ -30,105 +40,180 @@ from api_schema import (
     ToolSpec,
     json_content,
 )
+from colorama import Fore
+from colorama import init as color_init
+from dotenv import load_dotenv
 
-# ───────────────────────────  constants & init  ────────────────────────────
 MAX_IMAGE_DIM = 640
-color_init(autoreset=True)
-load_dotenv()
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-
-
-def _console_preview(label: str, text: str | None, color: str) -> None:
-    text = text or ""
-    print(color + f"{label} ({len(text)} chars)\n{text}")
-
-class APIState(BaseModel):
-    api_type:   str | None = None
-    api_base:   str | None = None
-    api_key:    str | None = None
-    model_name: str | None = None
-    bot_id: str = "default"
-    log_db_path: str = ""
-    temperature: float = Field(0.7, ge=0.0, le=2.0)
-    top_p:       float = Field(0.9, gt=0.0, le=1.0)
-    frequency_penalty: float = Field(0.8, ge=-2.0, le=2.0)
-    presence_penalty:  float = Field(0.5, ge=-2.0, le=2.0)
-    top_k: int | None = Field(default=None, ge=-1)
-    min_p: float | None = Field(default=None, ge=0.0, le=1.0)
-    repetition_penalty: float | None = Field(default=None, gt=0.0)
-    max_output_tokens: int = Field(default=12_000, gt=0)
-    reasoning_enabled: bool | None = None
-    reasoning_effort: str | None = None
-    reasoning_budget_tokens: int | None = Field(default=None, gt=0)
-    capture_reasoning: bool = True
-
+PROVIDER_TOOL_STYLE = {name: name if name in ("anthropic", "gemini") else "openai" for name in PROVIDERS}
+ENDPOINT_DEFAULTS = {
+    "openai": ProviderConfig(model_name="gpt-4.1-mini"),
+    "anthropic": ProviderConfig(model_name="claude-haiku-4-5"),
+    "gemini": ProviderConfig(model_name="gemini-3-flash-preview"),
+    "openrouter": ProviderConfig(
+        model_name="moonshotai/kimi-k2:free", api_base="https://openrouter.ai/api/v1"
+    ),
+    "ollama": ProviderConfig(model_name="gemma4:12b", api_base="http://localhost:11434", api_key="ollama"),
+    "llama-server": ProviderConfig(
+        model_name="unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL",
+        api_base="http://127.0.0.1:8888",
+        api_key="llama-server",
+    ),
+    "vllm": ProviderConfig(model_name="google/gemma-3-4b-it", api_base="http://localhost:4000"),
+    "unsloth": ProviderConfig(model_name="gemma-4-26B-A4B-it-GGUF", api_base="http://localhost:8888"),
+}
 api = APIState()
 
-# ───────────────────────────  tools wiring  ────────────────────────────────
-PROVIDER_TOOL_STYLE = {
-    "openai": "openai",
-    "openrouter": "openai",
-    "ollama": "openai",
-    "llama-server": "openai",
-    "vllm": "openai",
-    "unsloth": "openai",
-    "anthropic": "anthropic",
-    "gemini": "gemini",
-}
 
-def adapt_tools(tools: Optional[List[ToolSpec]], provider: str) -> dict:
-    if not tools: return {}
-    style = PROVIDER_TOOL_STYLE.get(provider)
-    if style == "openai":
-        return {
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters
-                }
-            } for t in tools],
-            "tool_choice": "auto"
-        }
-    if style == "anthropic":
-        return {
-            "tools": [{
-                "name": t.name,
-                "description": t.description,
-                "input_schema": t.parameters
-            } for t in tools]
-        }
-    if style == "gemini":
-        return {
-            "tools": [{
-                "function_declarations": [{
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters
-                } for t in tools]
-            }]
-        }
-    return {}
+# Stateful facade and compatibility
 
 
-def adapt_openai_responses_tools(tools: Optional[List[ToolSpec]]) -> list[dict[str, Any]]:
-    """Render function tools in the flat shape required by ``/v1/responses``."""
-    return [{
-        "type": "function",
-        "name": tool.name,
-        "description": tool.description,
-        "parameters": tool.parameters,
-        # The harness accepts ordinary JSON Schema. Strict mode additionally
-        # requires every object property to be required, which is not true for
-        # all imported/user tools.
-        "strict": False,
-    } for tool in (tools or [])]
+class APIClient:
+    """Own defaults, not conversation history or SDK sessions."""
 
-# ───────────────────────────  helpers  ─────────────────────────────────────
+    def __init__(self, state: APIState | None = None):
+        self.state = state if state is not None else APIState()
+
+    def resolve(self, user_content: str, **kwargs) -> ProviderRequest:
+        return resolve_request(self.state, user_content, **kwargs)
+
+    async def call_api_detailed(
+        self, user_content: str, *, conversation_id=None, tool_runtime=None, log_context=None, **kwargs
+    ) -> ProviderResponse:
+        request = self.resolve(user_content, **kwargs)
+        started_at, clock = datetime.now(UTC).isoformat(), time.perf_counter()
+        prepared, result, error = None, None, None
+        try:
+            _console_preview("System prompt", request.system_prompt, Fore.LIGHTMAGENTA_EX)
+            if request.supplemental_system_context:
+                _console_preview(
+                    "Supplemental system context", request.supplemental_system_context, Fore.LIGHTMAGENTA_EX
+                )
+            _console_preview("User content", request.user_content, Fore.LIGHTCYAN_EX)
+            prepared = prepare_media(request)
+            result = await execute_request(request, tool_runtime, prepared=prepared)
+            _console_preview(
+                "Response",
+                result.as_agent_text(capture_reasoning=request.options.reasoning.capture),
+                Fore.MAGENTA,
+            )
+            return result
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            # Logging must never hide a provider error or discard a successful response.
+            try:
+                record = build_record(
+                    request,
+                    prepared,
+                    result,
+                    error,
+                    conversation_id=conversation_id,
+                    context=log_context,
+                    started_at=started_at,
+                    clock=clock,
+                )
+                await asyncio.wrap_future(log_api_record(record, state=self.state))
+            except Exception:
+                logging.exception("Unable to persist API record")
+
+    async def call_api(self, user_content: str, **kwargs) -> str:
+        result = await self.call_api_detailed(user_content, **kwargs)
+        return result.as_agent_text(capture_reasoning=result.provider_metadata.get("capture_reasoning", True))
+
+
+def initialize_api_client(args):
+    load_dotenv()
+    color_init(autoreset=True)
+    config = get_api_config(args.api, args.model)
+    sampling, options = provider_defaults(args.api)
+    from log_store import database_path
+
+    configured = APIState(
+        api_type=args.api,
+        model_name=config.model_name,
+        api_base=config.api_base,
+        api_key=config.api_key,
+        bot_id=getattr(args, "bot_name", None) or "default",
+        sampling=sampling,
+        reasoning=options.reasoning,
+    )
+    configured.log_db_path = str(database_path(configured.bot_id))
+    # Preserve the identity of api for runtime/worker references.
+    for name in APIState.model_fields:
+        setattr(api, name, getattr(configured, name))
+    logging.info("Initialized API client (%s, model=%s)", api.api_type, api.model_name)
+
+
+async def call_api_detailed(user_content: str, **kwargs) -> ProviderResponse:
+    return await APIClient(api).call_api_detailed(user_content, **kwargs)
+
+
+async def call_api(*args, **kwargs) -> str:
+    result = await call_api_detailed(*args, **kwargs)
+    return result.as_agent_text(capture_reasoning=result.provider_metadata.get("capture_reasoning", True))
+
+
+def update_api_temperature(temperature: float) -> None:
+    api.sampling.temperature = temperature
+
+
+def update_api_top_p(p: float) -> None:
+    api.sampling.top_p = p
+
+
+def update_api_frequency_penalty(penalty: float) -> None:
+    api.sampling.frequency_penalty = penalty
+
+
+def update_api_presence_penalty(penalty: float) -> None:
+    api.sampling.presence_penalty = penalty
+
+
+def update_api_top_k(value: int | None) -> None:
+    api.sampling.top_k = value
+
+
+def update_api_min_p(value: float | None) -> None:
+    api.sampling.min_p = value
+
+
+def update_api_repetition_penalty(value: float | None) -> None:
+    api.sampling.repetition_penalty = value
+
+
+def update_api_reasoning(**changes) -> None:
+    """Update only supplied fields; explicit None clears nullable defaults."""
+    api.reasoning = ReasoningConfig.model_validate({**api.reasoning.model_dump(), **changes})
+
+
+def log_api_record(data: dict, *, state: APIState | None = None):
+    return log_api_record_for(state if state is not None else api, data)
+
+
+def shutdown_api_logger(timeout: float = 5.0) -> None:
+    """Compatibility flush; the shared writer owns process-exit shutdown."""
+    from bot_config import config
+    from log_store import get_store
+
+    if config.logging.enable_sql:
+        get_store(api.bot_id, api.log_db_path or None).flush()
+
+
+async def get_embedding_sets(texts, *, task="document", profile=None, max_passages=None):
+    from embedding_service import EmbeddingService
+
+    return await EmbeddingService(profile, get_embeddings).sets(texts, task=task, max_passages=max_passages)
+
+
+# Configuration and model policy
+
+
 def _require_env(var: str) -> str:
     val = os.getenv(var)
-    if not val: raise EnvironmentError(f"Environment variable {var} is required")
+    if not val:
+        raise OSError(f"Environment variable {var} is required")
     return val
 
 
@@ -157,6 +242,449 @@ def _env_list(var: str) -> list[str]:
     value = os.getenv(var, "")
     return [item.strip() for item in value.split(",") if item.strip()]
 
+
+def _openai_capabilities(name: str | None) -> OpenAIModelCapabilities:
+    """Ordered model-family policy; narrower variants precede general families."""
+    name = (name or "").lower()
+    standard = ("low", "medium", "high")
+    extended, modern = (*standard, "xhigh"), (*standard, "xhigh", "max")
+    caps = OpenAIModelCapabilities(efforts=standard, sampling="never", penalties=False, reasoning=True)
+    if name.startswith(("gpt-5", "gpt-6")):
+        if "chat-latest" in name:
+            return OpenAIModelCapabilities(penalties=False)
+        if "-pro" in name:
+            caps.efforts = (
+                ("high",)
+                if name == "gpt-5-pro" or name.startswith("gpt-5-pro-")
+                else ("medium", "high", "xhigh")
+            )
+            caps.responses_only = True
+        elif "codex" in name:
+            caps.efforts, caps.responses_only = extended, True
+        elif name.startswith(("gpt-6-sol", "gpt-6-luna", "gpt-5.6")):
+            caps.efforts, caps.sampling = ("none", *modern), "none-only"
+        elif name.startswith("gpt-6"):
+            caps.efforts = modern
+        elif name.startswith(("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")):
+            caps.efforts, caps.sampling = ("none", *extended), "none-only"
+        elif name.startswith("gpt-5.1"):
+            caps.efforts, caps.sampling = ("none", *standard), "none-only"
+        elif name == "gpt-5" or name.startswith("gpt-5-"):
+            caps.efforts = ("minimal", *standard)
+    elif name.startswith(("o1", "o3", "o4")):
+        caps.responses_only = "-pro" in name
+        if name.startswith(("o1-preview", "o1-mini", "o1-pro", "o3-pro")):
+            caps.efforts = ()
+    else:
+        return OpenAIModelCapabilities()
+    return caps
+
+
+def _openai_effective_effort(model: str, options: ProviderOptions) -> str | None:
+    caps = _openai_capabilities(model)
+    if not caps.efforts:
+        if options.reasoning.effort:
+            raise ValueError(f"{model} does not expose a reasoning effort control")
+        return None
+    requested = options.reasoning.effort
+    if (
+        options.reasoning.enabled is False
+        or requested == "none"
+        or (requested is None and options.reasoning.enabled is not True)
+    ):
+        return caps.efforts[0]
+    if requested is None:
+        return "medium" if "medium" in caps.efforts else caps.efforts[0]
+    if requested not in caps.efforts:
+        raise ValueError(
+            f"Unsupported reasoning effort {requested!r} for {model}; choose {', '.join(caps.efforts)}"
+        )
+    return requested
+
+
+def _openai_request_controls(
+    model: str, sampling: SamplingConfig, options: ProviderOptions, *, responses: bool
+) -> dict[str, Any]:
+    caps = _openai_capabilities(model)
+    effort = _openai_effective_effort(model, options)
+    controls: dict[str, Any] = {}
+    if effort is not None:
+        if responses:
+            controls["reasoning"] = {"effort": effort}
+            explicitly_reasoning = options.reasoning.enabled is True or options.reasoning.effort not in (
+                None,
+                "none",
+            )
+            if (
+                effort != "none"
+                and explicitly_reasoning
+                and options.reasoning.capture
+                and options.reasoning.enabled is not False
+            ):
+                controls["reasoning"]["summary"] = "auto"
+        else:
+            controls["reasoning_effort"] = effort
+    if caps.sampling == "always" or (caps.sampling == "none-only" and effort == "none"):
+        controls.update(temperature=sampling.temperature, top_p=sampling.top_p)
+    if caps.penalties and not responses:
+        controls.update(
+            frequency_penalty=sampling.frequency_penalty, presence_penalty=sampling.presence_penalty
+        )
+    return controls
+
+
+def _openai_request_metadata(kwargs: dict[str, Any], sampling: SamplingConfig) -> dict[str, Any]:
+    keys = set(SamplingConfig.model_fields) | {"max_completion_tokens", "reasoning_effort", "reasoning"}
+    effective = {key: value for key, value in kwargs.items() if key in keys}
+    omitted = [
+        key
+        for key, value in sampling.model_dump().items()
+        if value is not None and key != "max_output_tokens" and key not in effective
+    ]
+    return {"effective_parameters": effective, "omitted_sampling_parameters": omitted}
+
+
+def _validate_openai_extensions(options: ProviderOptions) -> None:
+    managed = set(SamplingConfig.model_fields) | {
+        "model",
+        "reasoning",
+        "reasoning_effort",
+        "max_tokens",
+        "max_completion_tokens",
+    }
+    conflicts = managed.intersection(options.extra_body)
+    if conflicts:
+        raise ValueError(
+            "Use typed OpenAI controls instead of extra_body for: " + ", ".join(sorted(conflicts))
+        )
+
+
+def _anthropic_prefers_adaptive(name: str | None) -> bool:
+    name = (name or "").lower()
+    return _anthropic_rejects_sampling(name) or any(marker in name for marker in ("opus-4-6", "sonnet-4-6"))
+
+
+def _anthropic_rejects_sampling(name: str | None) -> bool:
+    value = (name or "").lower()
+    return any(
+        marker in value
+        for marker in (
+            "opus-4-7",
+            "sonnet-4-7",
+            "opus-4-8",
+            "sonnet-4-8",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-fable-5",
+            "claude-mythos",
+        )
+    )
+
+
+def _with_v1_base(api_base: str | None) -> str:
+    base = (api_base or "").rstrip("/")
+    return base if base.endswith("/v1") else f"{base}/v1"
+
+
+def _is_loopback_url(api_base: str | None) -> bool:
+    hostname = (urlparse(api_base or "").hostname or "").lower()
+    return hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def _openai_compat_base(provider: str, api_base: str | None) -> str | None:
+    if provider in ("ollama", "llama-server", "vllm", "unsloth"):
+        return _with_v1_base(api_base)
+    return api_base
+
+
+def _openai_compat_key(provider: str, api_key: str | None) -> str:
+    if provider in ("ollama", "llama-server"):
+        return api_key or provider
+    return api_key or ""
+
+
+def get_api_config(api_type: str, model_override: str | None = None) -> ProviderConfig:
+    if api_type not in ENDPOINT_DEFAULTS:
+        raise ValueError(f"Unsupported API type: {api_type}")
+    defaults = ENDPOINT_DEFAULTS[api_type]
+    prefix = api_type.upper().replace("-", "_")
+    base = os.getenv(f"{prefix}_API_BASE", defaults.api_base)
+    key = os.getenv(f"{prefix}_API_KEY", defaults.api_key)
+    if api_type == "ollama":
+        key = "ollama"
+    elif api_type == "unsloth" and _is_loopback_url(base) and not _env_bool("UNSLOTH_REQUIRE_AUTH", False):
+        key = "not-needed"
+    elif not key:
+        key = _require_env(f"{prefix}_API_KEY")
+    return ProviderConfig(
+        model_name=model_override or os.getenv(f"{prefix}_MODEL_NAME", defaults.model_name),
+        api_base=base,
+        api_key=key,
+    )
+
+
+def provider_defaults(provider: str) -> tuple[SamplingConfig, ProviderOptions]:
+    prefix = provider.upper().replace("-", "_")
+    sampling = SamplingConfig(
+        top_k=_env_int(f"{prefix}_TOP_K"),
+        min_p=_env_float(f"{prefix}_MIN_P"),
+        repetition_penalty=_env_float(f"{prefix}_REPETITION_PENALTY"),
+        max_output_tokens=_env_int(f"{prefix}_MAX_OUTPUT_TOKENS", 12_000),
+    )
+    options = ProviderOptions(
+        reasoning=ReasoningConfig(
+            enabled=_env_bool(f"{prefix}_ENABLE_THINKING"),
+            effort=os.getenv(f"{prefix}_REASONING_EFFORT") or None,
+            budget_tokens=_env_int(f"{prefix}_REASONING_BUDGET_TOKENS"),
+            capture=_env_bool(f"{prefix}_CAPTURE_REASONING", True),
+            mode=(os.getenv("ANTHROPIC_THINKING_TYPE") or None) if provider == "anthropic" else None,
+        ),
+        server_tools={
+            "enabled": _env_bool(f"{prefix}_ENABLE_TOOLS", False),
+            "enabled_tools": _env_list(f"{prefix}_ENABLED_TOOLS"),
+        },
+    )
+    return sampling, options
+
+
+def resolve_request(
+    state: APIState,
+    user_content: str,
+    *,
+    system_prompt="",
+    supplemental_system_context="",
+    api_type_override=None,
+    model_override=None,
+    provider_options=None,
+    image_paths=None,
+    audio_paths=None,
+    media_parts=None,
+    tools=None,
+    auto_execute_tools=False,
+    max_rounds=4,
+    **controls,
+) -> ProviderRequest:
+    """Resolve once; never mutate defaults or caller-owned option/media/tool values."""
+    provider = api_type_override or state.api_type
+    if provider not in PROVIDERS:
+        raise ValueError(f"Unsupported API type: {provider}")
+    same_provider = provider == state.api_type
+    sampling, defaults = provider_defaults(provider)
+    if same_provider:
+        sampling = state.sampling
+        defaults.reasoning = state.reasoning
+    config = (
+        ProviderConfig(
+            model_name=model_override or state.model_name, api_key=state.api_key, api_base=state.api_base
+        )
+        if same_provider and state.model_name
+        else get_api_config(provider, model_override)
+    )
+    options = defaults.model_copy(deep=True)
+    if provider_options is not None:
+        supplied = ProviderOptions.model_validate(provider_options)
+        options = supplied.model_copy(deep=True)
+        options.reasoning = ReasoningConfig.model_validate(
+            {**defaults.reasoning.model_dump(), **supplied.reasoning.model_dump(exclude_unset=True)}
+        )
+    sample_values, reasoning_values = sampling.model_dump(), options.reasoning.model_dump()
+    for name, value in controls.items():
+        alias = "max_output_tokens" if name == "max_tokens" else name
+        target = APIState.aliases.get(alias)
+        if target is None:
+            raise TypeError(f"Unexpected API request option: {name}")
+        if value is not None:
+            (sample_values if target[0] == "sampling" else reasoning_values)[target[1]] = value
+    options.reasoning = ReasoningConfig.model_validate(reasoning_values)
+    return ProviderRequest(
+        provider=provider,
+        config=config,
+        user_content=user_content,
+        system_prompt=system_prompt,
+        supplemental_system_context=supplemental_system_context,
+        sampling=SamplingConfig.model_validate(sample_values),
+        options=options,
+        media=normalize_media(user_content, image_paths, audio_paths, media_parts),
+        tools=tools or [],
+        auto_execute_tools=auto_execute_tools,
+        max_rounds=max_rounds,
+    ).model_copy(deep=True)
+
+
+# Media normalization and codecs
+
+
+def normalize_media(user_content, image_paths=(), audio_paths=(), media_parts=()) -> list[MediaPart]:
+    parts = [MediaPart.model_validate(item).model_copy(deep=True) for item in media_parts or ()]
+    parts.extend(
+        MediaPart(type=kind, path=str(path))
+        for kind, paths in (("image", image_paths or ()), ("audio", audio_paths or ()))
+        for path in paths
+    )
+    if not any(part.type == "text" and part.text == user_content for part in parts):
+        parts.insert(0, MediaPart(type="text", text=user_content))
+    return parts
+
+
+def image_bytes(path: str) -> tuple[bytes, tuple[int, int]]:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        if max(image.size) > MAX_IMAGE_DIM:
+            ratio = MAX_IMAGE_DIM / max(image.size)
+            image = image.resize(tuple(max(1, int(d * ratio)) for d in image.size), Image.Resampling.LANCZOS)
+        image = image.convert("RGB")
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=75)
+        return buffer.getvalue(), image.size
+
+
+def encode_image(path: str) -> tuple[str, tuple[int, int]]:
+    data, size = image_bytes(path)
+    return base64.b64encode(data).decode(), size
+
+
+def prepare_media(request: ProviderRequest) -> PreparedMedia:
+    provider, model = request.provider, request.config.model_name.lower()
+    parts = normalize_media(request.user_content, media_parts=request.media)
+    if len(parts) == 1 and parts[0].type == "text":
+        return PreparedMedia(content=parts[0].text)
+    media_first = provider == "gemini" or (
+        provider in ("ollama", "llama-server", "unsloth") and ("gemma-4" in model or "gemma4" in model)
+    )
+    if media_first:
+        parts.sort(key=lambda part: {"image": 0, "video": 0, "text": 1, "audio": 2}[part.type])
+    result = PreparedMedia(content=[])
+    for part in parts:
+        if part.type == "text":
+            result.content.append(part.text if provider == "gemini" else {"type": "text", "text": part.text})
+            continue
+        if provider == "anthropic" and part.type != "image":
+            raise ValueError(
+                f"{part.type.title()} input is not supported for anthropic; pass extracted text/images"
+            )
+        if part.type == "video" and provider in ("openai", "ollama"):
+            raise ValueError(f"Video input is not supported by the {provider} chat adapter")
+        if part.type == "image":
+            data, size = image_bytes(part.path)
+            result.dimensions.append(size)
+            mime = "image/jpeg"
+        else:
+            data = Path(part.path).read_bytes()
+            mime = part.mime_type or mimetypes.guess_type(part.path)[0] or "application/octet-stream"
+        if provider == "gemini":
+            from google.genai import types
+
+            result.content.append(types.Part.from_bytes(data=data, mime_type=mime))
+            continue
+        encoded = base64.b64encode(data).decode()
+        if provider == "unsloth" and part.type in ("audio", "video"):
+            field = f"{part.type}_base64"
+            if field in result.extensions:
+                raise ValueError(f"Unsloth Studio accepts one {part.type} input per request")
+            result.extensions[field] = encoded
+        elif provider == "anthropic":
+            result.content.append(
+                {"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
+            )
+        elif part.type == "audio":
+            format = Path(part.path).suffix.lower().lstrip(".")
+            if format not in ("wav", "mp3"):
+                raise ValueError(
+                    "Compatible input_audio requires a WAV or MP3 file; transcode other formats first"
+                )
+            result.content.append({"type": "input_audio", "input_audio": {"data": encoded, "format": format}})
+        elif part.type == "video" and provider == "llama-server":
+            result.content.append({"type": "input_video", "input_video": {"data": encoded}})
+        else:
+            field = "image_url" if part.type == "image" else "video_url"
+            result.content.append({"type": field, field: {"url": f"data:{mime};base64,{encoded}"}})
+    return result
+
+
+def prepare_multimodal_content(
+    user_content, image_paths, audio_paths, api_type, model_name=None, media_parts=None
+):
+    request = ProviderRequest(
+        provider=api_type,
+        config={"model_name": model_name or ""},
+        user_content=user_content,
+        media=normalize_media(user_content, image_paths, audio_paths, media_parts),
+    )
+    prepared = prepare_media(request)
+    return prepared.content, prepared.dimensions
+
+
+def prepare_image_content(user_content, image_paths, api_type):
+    return prepare_multimodal_content(user_content, image_paths, [], api_type)
+
+
+# Provider serialization and tool conversations
+
+
+def _usage(value: Any, protocol: str) -> TokenUsage | None:
+    if value is None:
+        return None
+    fields = {
+        "chat": (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "prompt_tokens_details.cached_tokens",
+            "completion_tokens_details.reasoning_tokens",
+        ),
+        "responses": (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "input_tokens_details.cached_tokens",
+            "output_tokens_details.reasoning_tokens",
+        ),
+        "anthropic": ("input_tokens", "output_tokens", "", "cache_read_input_tokens", ""),
+        "gemini": (
+            "prompt_token_count",
+            "candidates_token_count",
+            "total_token_count",
+            "cached_content_token_count",
+            "thoughts_token_count",
+        ),
+    }
+
+    def count(path):
+        current = value
+        for key in path.split("."):
+            current = _field(current, key)
+        return int(current or 0)
+
+    names = ("input_tokens", "output_tokens", "total_tokens", "cached_tokens", "reasoning_tokens")
+    counts = dict(zip(names, map(count, fields[protocol])))
+    total_field = fields[protocol][2]
+    if not total_field or _field(value, total_field) is None:
+        counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+    return TokenUsage(**counts)
+
+
+def adapt_tools(tools: list[ToolSpec] | None, provider: str) -> dict:
+    definitions = [tool.model_dump() for tool in tools or ()]
+    if not definitions or provider not in PROVIDERS:
+        return {}
+    if provider == "anthropic":
+        return {
+            "tools": [
+                {"name": item["name"], "description": item["description"], "input_schema": item["parameters"]}
+                for item in definitions
+            ]
+        }
+    if provider == "gemini":
+        return {"tools": [{"function_declarations": definitions}]}
+    return {"tools": [{"type": "function", "function": item} for item in definitions], "tool_choice": "auto"}
+
+
+def adapt_openai_responses_tools(tools: list[ToolSpec] | None) -> list[dict[str, Any]]:
+    # Imported tools use ordinary JSON Schema, not Responses' stricter required-property rules.
+    return [{"type": "function", **tool.model_dump(), "strict": False} for tool in tools or ()]
+
+
 def build_chat_messages(
     system_prompt: str,
     supplemental_system_context: str,
@@ -176,452 +704,6 @@ def build_chat_messages(
     msgs.append({"role": "user", "content": user_content})
     return msgs
 
-def _is_gpt5(name: str | None) -> bool:
-    return (name or "").lower().startswith("gpt-5")
-
-
-@dataclass(frozen=True)
-class OpenAIModelCapabilities:
-    efforts: tuple[str, ...] = ()
-    sampling: str = "always"  # always, none-only, never
-    penalties: bool = True
-    responses_only: bool = False
-    reasoning: bool = False
-
-
-def _openai_capabilities(name: str | None) -> OpenAIModelCapabilities:
-    """Official model families, including dated snapshots; unknown reasoning models are conservative.
-
-    Sources: developers.openai.com/api/docs/guides/gpt-5.2,
-    /guides/latest-model, and /models/{model}. Keep narrower variants first.
-    """
-    value = (name or "").lower()
-    standard = ("low", "medium", "high")
-    extended = (*standard, "xhigh")
-    modern = (*extended, "max")
-    if value.startswith(("gpt-5", "gpt-6")):
-        if "chat-latest" in value:
-            return OpenAIModelCapabilities(penalties=False)
-        if "-pro" in value:
-            efforts = ("high",) if value == "gpt-5-pro" or value.startswith("gpt-5-pro-") else ("medium", "high", "xhigh")
-            return OpenAIModelCapabilities(efforts, "never", False, True, True)
-        if "codex" in value:
-            return OpenAIModelCapabilities(extended, "never", False, True, True)
-        if value.startswith(("gpt-6-sol", "gpt-6-luna")):
-            return OpenAIModelCapabilities(("none", *modern), "none-only", False, False, True)
-        if value.startswith("gpt-6"):
-            return OpenAIModelCapabilities(modern, "never", False, False, True)
-        if value.startswith("gpt-5.6"):
-            return OpenAIModelCapabilities(("none", *modern), "none-only", False, False, True)
-        if value.startswith(("gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")):
-            return OpenAIModelCapabilities(("none", *extended), "none-only", False, False, True)
-        if value.startswith("gpt-5.1"):
-            return OpenAIModelCapabilities(("none", *standard), "none-only", False, False, True)
-        if value == "gpt-5" or value.startswith("gpt-5-"):
-            return OpenAIModelCapabilities(("minimal", *standard), "never", False, False, True)
-        return OpenAIModelCapabilities(standard, "never", False, False, True)
-    if value.startswith(("o1", "o3", "o4")):
-        # Legacy preview/mini models expose no effort switch.
-        fixed = value.startswith(("o1-preview", "o1-mini", "o1-pro", "o3-pro"))
-        return OpenAIModelCapabilities(() if fixed else standard, "never", False, "-pro" in value, True)
-    return OpenAIModelCapabilities()
-
-
-def _is_openai_reasoning_model(name: str | None) -> bool:
-    return _openai_capabilities(name).reasoning
-
-
-def _openai_effective_effort(model: str, options: ProviderOptions) -> str | None:
-    caps = _openai_capabilities(model)
-    if not caps.efforts:
-        if options.reasoning.effort:
-            raise ValueError(f"{model} does not expose a reasoning effort control")
-        return None
-    requested = options.reasoning.effort
-    if options.reasoning.enabled is False or requested == "none" or (
-        requested is None and options.reasoning.enabled is not True
-    ):
-        return caps.efforts[0]
-    if requested is None:
-        return "medium" if "medium" in caps.efforts else caps.efforts[0]
-    if requested not in caps.efforts:
-        raise ValueError(f"Unsupported reasoning effort {requested!r} for {model}; choose {', '.join(caps.efforts)}")
-    return requested
-
-
-def _openai_request_controls(model: str, sampling: SamplingConfig,
-                             options: ProviderOptions, *, responses: bool) -> dict[str, Any]:
-    caps = _openai_capabilities(model)
-    effort = _openai_effective_effort(model, options)
-    controls: dict[str, Any] = {}
-    if effort is not None:
-        if responses:
-            controls["reasoning"] = {"effort": effort}
-            explicitly_reasoning = options.reasoning.enabled is True or options.reasoning.effort not in (None, "none")
-            if effort != "none" and explicitly_reasoning and options.reasoning.capture and options.reasoning.enabled is not False:
-                controls["reasoning"]["summary"] = "auto"
-        else:
-            controls["reasoning_effort"] = effort
-    if caps.sampling == "always" or (caps.sampling == "none-only" and effort == "none"):
-        controls.update(temperature=sampling.temperature, top_p=sampling.top_p)
-    if caps.penalties and not responses:
-        controls.update(frequency_penalty=sampling.frequency_penalty, presence_penalty=sampling.presence_penalty)
-    return controls
-
-
-def _openai_request_metadata(kwargs: dict[str, Any], sampling: SamplingConfig) -> dict[str, Any]:
-    keys = ("temperature", "top_p", "frequency_penalty", "presence_penalty", "max_completion_tokens",
-            "max_output_tokens", "reasoning_effort", "reasoning")
-    effective = {key: kwargs[key] for key in keys if key in kwargs}
-    return {"effective_parameters": effective,
-            "omitted_sampling_parameters": [key for key, value in sampling.model_dump().items()
-                if value is not None and key != "max_output_tokens" and key not in effective]}
-
-
-def _validate_openai_extensions(options: ProviderOptions) -> None:
-    managed = {"model", "reasoning", "reasoning_effort", "temperature", "top_p", "frequency_penalty",
-               "presence_penalty", "top_k", "min_p", "repetition_penalty", "max_tokens",
-               "max_completion_tokens", "max_output_tokens"}
-    conflicts = managed.intersection(options.extra_body)
-    if conflicts:
-        raise ValueError("Use typed OpenAI controls instead of extra_body for: " + ", ".join(sorted(conflicts)))
-
-
-def _anthropic_prefers_adaptive(name: str | None) -> bool:
-    value = (name or "").lower()
-    return any(marker in value for marker in (
-        "opus-4-6", "sonnet-4-6", "opus-4-7", "sonnet-4-7",
-        "opus-4-8", "sonnet-4-8", "claude-opus-5", "claude-sonnet-5",
-        "claude-fable-5", "claude-mythos",
-    ))
-
-
-def _anthropic_rejects_sampling(name: str | None) -> bool:
-    value = (name or "").lower()
-    return any(marker in value for marker in (
-        "opus-4-7", "sonnet-4-7", "opus-4-8", "sonnet-4-8",
-        "claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-mythos",
-    ))
-
-def _with_v1_base(api_base: str | None) -> str:
-    base = (api_base or "").rstrip("/")
-    return base if base.endswith("/v1") else f"{base}/v1"
-
-
-def _is_loopback_url(api_base: str | None) -> bool:
-    hostname = (urlparse(api_base or "").hostname or "").lower()
-    return hostname in {"127.0.0.1", "localhost", "::1"}
-
-def _openai_compat_base(provider: str, api_base: str | None) -> str | None:
-    if provider in ("ollama", "llama-server", "vllm", "unsloth"):
-        return _with_v1_base(api_base)
-    if provider == "openrouter":
-        return api_base
-    return None
-
-def _openai_compat_key(provider: str, api_key: str | None) -> str:
-    if provider in ("ollama", "llama-server"):
-        return api_key or provider
-    return api_key or ""
-
-def _is_gemma4(name: str | None) -> bool:
-    n = (name or "").lower()
-    return "gemma-4" in n or "gemma4" in n
-
-def _audio_format(path: str) -> str:
-    ext = os.path.splitext(path.lower())[1].lstrip(".")
-    return ext if ext in ("wav", "mp3") else "wav"
-
-
-def _normalise_media_parts(
-    user_content: str,
-    image_paths: List[str],
-    audio_paths: List[str],
-    media_parts: Optional[List[Dict[str, Any] | MediaPart]],
-) -> list[MediaPart]:
-    parts: list[MediaPart] = []
-    for item in media_parts or []:
-        parts.append(item if isinstance(item, MediaPart) else MediaPart.model_validate(item))
-    parts.extend(MediaPart(type="image", path=p) for p in image_paths)
-    parts.extend(MediaPart(type="audio", path=p) for p in audio_paths)
-    if not any(part.type == "text" and part.text == user_content for part in parts):
-        parts.insert(0, MediaPart(type="text", text=user_content))
-    return parts
-
-
-def _apply_unsloth_media_extensions(
-    options: ProviderOptions,
-    *,
-    audio_paths: list[str],
-    media_parts: Optional[List[Dict[str, Any] | MediaPart]],
-) -> None:
-    """Map Studio-only audio/video inputs to its current request envelope."""
-    typed = [
-        item if isinstance(item, MediaPart) else MediaPart.model_validate(item)
-        for item in (media_parts or [])
-    ]
-    audio = [*audio_paths, *(item.path for item in typed if item.type == "audio" and item.path)]
-    video = [item.path for item in typed if item.type == "video" and item.path]
-    for field, paths in (("audio_base64", audio), ("video_base64", video)):
-        if len(paths) > 1:
-            raise ValueError(f"Unsloth Studio accepts one {field.removesuffix('_base64')} input per request")
-        if paths:
-            options.extra_body.setdefault(field, _read_b64(paths[0]))
-
-def _read_b64(path: str) -> str:
-    with open(path, "rb") as f:
-        return base64.b64encode(f.read()).decode()
-
-def _read_bytes(path: str) -> bytes:
-    with open(path, "rb") as f:
-        return f.read()
-
-def encode_image(path: str) -> Tuple[str, Tuple[int, int]]:
-    with Image.open(path) as img:
-        if max(img.size) > MAX_IMAGE_DIM:
-            ratio  = MAX_IMAGE_DIM / max(img.size)
-            new_sz = tuple(int(dim * ratio) for dim in img.size)
-            img = img.resize(new_sz, Image.Resampling.LANCZOS)
-        if img.mode != "RGB": img = img.convert("RGB")
-        buf = BytesIO(); img.save(buf, format="JPEG", quality=75)
-        return base64.b64encode(buf.getvalue()).decode(), img.size
-
-def prepare_multimodal_content(user_content: str, image_paths: List[str], audio_paths: List[str],
-                               api_type: str, model_name: str | None = None,
-                               media_parts: Optional[List[Dict[str, Any] | MediaPart]] = None) -> Tuple[object, list]:
-    if not image_paths and not audio_paths and not media_parts:
-        return user_content, []
-
-    items = _normalise_media_parts(user_content, image_paths, audio_paths, media_parts)
-    media_first = api_type == "gemini" or (api_type in ("ollama", "llama-server", "unsloth") and _is_gemma4(model_name))
-    if media_first:
-        ordered = [x for x in items if x.type in ("image", "video")]
-        ordered.extend(x for x in items if x.type == "text")
-        ordered.extend(x for x in items if x.type == "audio")
-    else:
-        ordered = items
-
-    if api_type == "gemini":
-        content, dims = [], []
-        for item in ordered:
-            typ = item.type
-            if typ == "text":
-                content.append(item.text or "")
-            elif typ == "image":
-                if not item.path:
-                    raise ValueError("Gemini image media requires a path")
-                with Image.open(item.path) as source:
-                    source.load()
-                    img = source.copy()
-                if max(img.size) > MAX_IMAGE_DIM:
-                    ratio = MAX_IMAGE_DIM / max(img.size)
-                    img = img.resize(tuple(int(d * ratio) for d in img.size), Image.Resampling.LANCZOS)
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                buf = BytesIO()
-                img.save(buf, format="JPEG", quality=75)
-                content.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
-                dims.append(img.size)
-            elif typ == "audio":
-                if not item.path:
-                    raise ValueError("Gemini audio media requires a path")
-                content.append(types.Part.from_bytes(
-                    data=_read_bytes(item.path),
-                    mime_type=item.mime_type or _mime(item.path),
-                ))
-            elif typ == "video":
-                if not item.path:
-                    raise ValueError("Gemini video media requires a path")
-                content.append(types.Part.from_bytes(
-                    data=_read_bytes(item.path),
-                    mime_type=item.mime_type or _mime(item.path),
-                ))
-        return content, dims
-
-    dims = []
-    if api_type == "anthropic":
-        parts = []
-        for item in ordered:
-            typ = item.type
-            if typ == "text":
-                parts.append({"type": "text", "text": item.text or ""})
-            elif typ == "image":
-                if not item.path:
-                    raise ValueError("Anthropic image media requires a path")
-                b, dim = encode_image(item.path); dims.append(dim)
-                parts.append({"type": "image","source":{"type":"base64","media_type":"image/jpeg","data":b}})
-            elif typ == "audio":
-                raise ValueError("Audio input is not supported for anthropic")
-            elif typ == "video":
-                raise ValueError("Video input is not supported for anthropic; pass extracted frames as images")
-        return parts, dims
-    if api_type in ("openai", "ollama", "llama-server", "openrouter", "vllm", "unsloth"):
-        parts = []
-        for item in ordered:
-            typ = item.type
-            if typ == "text":
-                parts.append({"type": "text", "text": item.text or ""})
-            elif typ == "image":
-                if not item.path:
-                    raise ValueError("Image media requires a path")
-                b, dim = encode_image(item.path); dims.append(dim)
-                parts.append({"type":"image_url","image_url":{"url":f"data:image/jpeg;base64,{b}"}})
-            elif typ == "audio":
-                if not item.path:
-                    raise ValueError("Audio media requires a path")
-                if api_type == "unsloth":
-                    continue  # Unsloth Studio receives audio_base64 at request level.
-                parts.append({"type":"input_audio","input_audio":{"data":_read_b64(item.path),"format":_audio_format(item.path)}})
-            elif typ == "video":
-                if api_type == "unsloth":
-                    continue  # Unsloth Studio receives video_base64 at request level.
-                if api_type in ("openrouter", "vllm"):
-                    if not item.path:
-                        raise ValueError("Video media requires a path")
-                    media_type = item.mime_type or _mime(item.path)
-                    parts.append({
-                        "type": "video_url",
-                        "video_url": {
-                            "url": f"data:{media_type};base64,{_read_b64(item.path)}"
-                        },
-                    })
-                    continue
-                if api_type != "llama-server":
-                    raise ValueError(f"Video input is not supported by the {api_type} chat adapter")
-                if not item.path:
-                    raise ValueError("Video media requires a path")
-                parts.append({
-                    "type": "input_video",
-                    "input_video": {"data": _read_b64(item.path)},
-                })
-        return parts, dims
-    raise ValueError(f"Unsupported multimodal provider: {api_type}")
-
-def prepare_image_content(user_content: str, image_paths: List[str], api_type: str) -> Tuple[object, list]:
-    return prepare_multimodal_content(user_content, image_paths, [], api_type)
-
-def shutdown_api_logger(timeout: float = 5.0) -> None:
-    """Flush this agent's SQL records; shared writer closes on process exit."""
-    from log_store import get_store
-    from bot_config import config
-    if config.logging.enable_sql:
-        get_store(api.bot_id, api.log_db_path or None).flush()
-
-
-def log_api_record(data: dict):
-    from log_store import get_store
-    from bot_config import config
-    if not config.logging.enable_sql:
-        from concurrent.futures import Future
-        future = Future()
-        future.set_result(None)
-        return future
-    return get_store(api.bot_id, api.log_db_path or None).submit(data, source="api")
-
-
-def get_api_config(api_type: str, model_override: str | None = None) -> ProviderConfig:
-    if api_type == "ollama":
-        return ProviderConfig(api_base=os.getenv("OLLAMA_API_BASE","http://localhost:11434"),
-                              api_key="ollama",
-                              model_name=model_override or os.getenv("OLLAMA_MODEL_NAME","gemma4:12b"))
-    if api_type == "llama-server":
-        return ProviderConfig(api_base=os.getenv("LLAMA_SERVER_API_BASE","http://127.0.0.1:8888"),
-                              api_key=os.getenv("LLAMA_SERVER_API_KEY","llama-server"),
-                              model_name=model_override or os.getenv("LLAMA_SERVER_MODEL_NAME","unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL"))
-    if api_type == "openai":
-        return ProviderConfig(api_key=_require_env("OPENAI_API_KEY"),
-                              model_name=model_override or os.getenv("OPENAI_MODEL_NAME","gpt-4.1-mini"))
-    if api_type == "anthropic":
-        return ProviderConfig(api_key=_require_env("ANTHROPIC_API_KEY"),
-                              model_name=model_override or os.getenv("ANTHROPIC_MODEL_NAME","claude-haiku-4-5"))
-    if api_type == "vllm":
-        return ProviderConfig(api_base=os.getenv("VLLM_API_BASE","http://localhost:4000"),
-                              api_key=_require_env("VLLM_API_KEY"),
-                              model_name=model_override or os.getenv("VLLM_MODEL_NAME","google/gemma-3-4b-it"))
-    if api_type == "unsloth":
-        unsloth_base = os.getenv("UNSLOTH_API_BASE","http://localhost:8888")
-        configured_key = os.getenv("UNSLOTH_API_KEY")
-        require_local_auth = bool(_env_bool("UNSLOTH_REQUIRE_AUTH", False))
-        unsloth_key = (
-            configured_key if (not _is_loopback_url(unsloth_base) or require_local_auth)
-            else "not-needed"
-        )
-        if not unsloth_key:
-            raise EnvironmentError("UNSLOTH_API_KEY is required for remote or authenticated Unsloth servers")
-        return ProviderConfig(api_base=unsloth_base,
-                              api_key=unsloth_key,
-                              model_name=model_override or os.getenv("UNSLOTH_MODEL_NAME","gemma-4-26B-A4B-it-GGUF"))
-    if api_type == "gemini":
-        return ProviderConfig(api_key=_require_env("GEMINI_API_KEY"),
-                              model_name=model_override or os.getenv("GEMINI_MODEL_NAME","gemini-3-flash-preview"))
-    if api_type == "openrouter":
-        return ProviderConfig(api_base=os.getenv("OPENROUTER_API_BASE", "https://openrouter.ai/api/v1"),
-                              api_key=_require_env("OPENROUTER_API_KEY"),
-                              model_name=model_override or os.getenv("OPENROUTER_MODEL_NAME","moonshotai/kimi-k2:free"))
-    raise ValueError(f"Unsupported API type: {api_type}")
-
-
-def _load_stateful_provider_defaults(provider: str) -> None:
-    prefix = provider.upper().replace("-", "_")
-    api.top_k = _env_int(f"{prefix}_TOP_K")
-    api.min_p = _env_float(f"{prefix}_MIN_P")
-    api.repetition_penalty = _env_float(f"{prefix}_REPETITION_PENALTY")
-    api.max_output_tokens = _env_int(f"{prefix}_MAX_OUTPUT_TOKENS", 12_000) or 12_000
-    api.reasoning_enabled = _env_bool(f"{prefix}_ENABLE_THINKING")
-    api.reasoning_effort = os.getenv(f"{prefix}_REASONING_EFFORT") or None
-    api.reasoning_budget_tokens = _env_int(f"{prefix}_REASONING_BUDGET_TOKENS")
-    capture = _env_bool(f"{prefix}_CAPTURE_REASONING", True)
-    api.capture_reasoning = True if capture is None else capture
-
-def initialize_api_client(args):
-    api.api_type  = args.api
-    cfg = get_api_config(api.api_type, args.model)
-    api.model_name = cfg.model_name
-    api.api_base   = cfg.api_base
-    api.api_key    = cfg.api_key
-    from log_store import database_path
-    api.bot_id = getattr(args, "bot_name", None) or "default"
-    api.log_db_path = str(database_path(api.bot_id))
-    _load_stateful_provider_defaults(api.api_type)
-    if api.api_type == "openai": openai.api_key = api.api_key
-    logging.info("Initialized API client (%s, model=%s)", api.api_type, api.model_name)
-
-def update_api_temperature(temperature: float) -> None:
-    if not 0.0 <= temperature <= 2.0: raise ValueError("temperature must be between 0.0 and 2.0")
-    api.temperature = temperature; logging.info("temperature set to %.2f", api.temperature)
-
-def update_api_top_p(p: float) -> None:
-    if not 0.0 < p <= 1.0: raise ValueError("top_p must be 0-1")
-    api.top_p = p; logging.info("top_p set to %.2f", api.top_p)
-
-def update_api_frequency_penalty(penalty: float) -> None:
-    if not -2.0 <= penalty <= 2.0: raise ValueError("frequency_penalty must be between -2.0 and 2.0")
-    api.frequency_penalty = penalty; logging.info("frequency_penalty set to %.2f", api.frequency_penalty)
-
-def update_api_presence_penalty(penalty: float) -> None:
-    if not -2.0 <= penalty <= 2.0: raise ValueError("presence_penalty must be between -2.0 and 2.0")
-    api.presence_penalty = penalty; logging.info("presence_penalty set to %.2f", api.presence_penalty)
-
-
-def update_api_top_k(value: int | None) -> None:
-    api.top_k = value
-
-
-def update_api_min_p(value: float | None) -> None:
-    api.min_p = value
-
-
-def update_api_repetition_penalty(value: float | None) -> None:
-    api.repetition_penalty = value
-
-
-def update_api_reasoning(*, enabled: bool | None = None, effort: str | None = None,
-                         budget_tokens: int | None = None, capture: bool | None = None) -> None:
-    api.reasoning_enabled = enabled
-    api.reasoning_effort = effort
-    api.reasoning_budget_tokens = budget_tokens
-    if capture is not None:
-        api.capture_reasoning = capture
 
 async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
     for attempt in range(max_retries):
@@ -631,13 +713,15 @@ async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
             status = getattr(e, "status_code", None)
             retryable = status == 429 or (status and 500 <= status < 600)
             if retryable and attempt < max_retries - 1:
-                delay = retry_delay * (2 ** attempt)
-                logging.warning("HTTP %s from provider, retry %d/%d in %.1fs",
-                                status, attempt + 1, max_retries, delay)
-                await asyncio.sleep(delay); continue
+                delay = retry_delay * (2**attempt)
+                logging.warning(
+                    "HTTP %s from provider, retry %d/%d in %.1fs", status, attempt + 1, max_retries, delay
+                )
+                await asyncio.sleep(delay)
+                continue
             raise
 
-# ─────────────────────────── provider response helpers ─────────────────────
+
 def _model_dump(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return value.model_dump(exclude_none=True, by_alias=True)
@@ -655,7 +739,7 @@ def _normalise_arguments(value: Any) -> tuple[dict[str, Any], str | None]:
         return {}, raw
 
 
-def _extract_openai_tool_calls(msg) -> List[ToolCall]:
+def _extract_openai_tool_calls(msg) -> list[ToolCall]:
     tcs = getattr(msg, "tool_calls", None) or []
     out: list[ToolCall] = []
     for tc in tcs:
@@ -664,54 +748,22 @@ def _extract_openai_tool_calls(msg) -> List[ToolCall]:
         if not name:
             continue
         arguments, raw = _normalise_arguments(getattr(fn, "arguments", None) or "{}")
-        out.append(ToolCall(
-            id=getattr(tc, "id", None) or f"call_{len(out)}",
-            provider_call_id=getattr(tc, "id", None),
-            name=name,
-            arguments=arguments,
-            raw_arguments=raw,
-        ))
+        out.append(
+            ToolCall(
+                id=getattr(tc, "id", None) or f"call_{len(out)}",
+                provider_call_id=getattr(tc, "id", None),
+                name=name,
+                arguments=arguments,
+                raw_arguments=raw,
+            )
+        )
     return out
-
-
-def _usage_from_openai(value: Any) -> TokenUsage | None:
-    if value is None:
-        return None
-    prompt = int(getattr(value, "prompt_tokens", 0) or 0)
-    completion = int(getattr(value, "completion_tokens", 0) or 0)
-    total = int(getattr(value, "total_tokens", prompt + completion) or 0)
-    prompt_details = getattr(value, "prompt_tokens_details", None)
-    completion_details = getattr(value, "completion_tokens_details", None)
-    return TokenUsage(
-        input_tokens=prompt,
-        output_tokens=completion,
-        total_tokens=total,
-        cached_tokens=int(getattr(prompt_details, "cached_tokens", 0) or 0),
-        reasoning_tokens=int(getattr(completion_details, "reasoning_tokens", 0) or 0),
-    )
 
 
 def _field(value: Any, name: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(name, default)
     return getattr(value, name, default)
-
-
-def _usage_from_openai_responses(value: Any) -> TokenUsage | None:
-    if value is None:
-        return None
-    input_tokens = int(_field(value, "input_tokens", 0) or 0)
-    output_tokens = int(_field(value, "output_tokens", 0) or 0)
-    total_tokens = int(_field(value, "total_tokens", input_tokens + output_tokens) or 0)
-    input_details = _field(value, "input_tokens_details")
-    output_details = _field(value, "output_tokens_details")
-    return TokenUsage(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        cached_tokens=int(_field(input_details, "cached_tokens", 0) or 0),
-        reasoning_tokens=int(_field(output_details, "reasoning_tokens", 0) or 0),
-    )
 
 
 def _add_usage(total: TokenUsage | None, current: TokenUsage | None) -> TokenUsage | None:
@@ -763,10 +815,10 @@ def _parse_openai_responses(value: Any, model: str) -> ProviderResponse:
     reasoning: list[str] = []
     tool_calls: list[ToolCall] = []
 
-    for item in (_field(value, "output", []) or []):
+    for item in _field(value, "output", []) or []:
         item_type = _field(item, "type")
         if item_type == "message":
-            for part in (_field(item, "content", []) or []):
+            for part in _field(item, "content", []) or []:
                 part_type = _field(part, "type")
                 if part_type == "output_text":
                     text = _field(part, "text")
@@ -777,7 +829,7 @@ def _parse_openai_responses(value: Any, model: str) -> ProviderResponse:
                     if refusal:
                         text_parts.append(str(refusal))
         elif item_type == "reasoning":
-            for summary in (_field(item, "summary", []) or []):
+            for summary in _field(item, "summary", []) or []:
                 text = _field(summary, "text")
                 if text:
                     reasoning.append(str(text).strip())
@@ -788,13 +840,15 @@ def _parse_openai_responses(value: Any, model: str) -> ProviderResponse:
             arguments, raw = _normalise_arguments(_field(item, "arguments", "{}"))
             call_id = _field(item, "call_id")
             item_id = _field(item, "id")
-            tool_calls.append(ToolCall(
-                id=call_id or item_id or f"call_{len(tool_calls)}",
-                provider_call_id=call_id,
-                name=name,
-                arguments=arguments,
-                raw_arguments=raw,
-            ))
+            tool_calls.append(
+                ToolCall(
+                    id=call_id or item_id or f"call_{len(tool_calls)}",
+                    provider_call_id=call_id,
+                    name=name,
+                    arguments=arguments,
+                    raw_arguments=raw,
+                )
+            )
 
     status = _field(value, "status")
     incomplete = _field(value, "incomplete_details")
@@ -806,7 +860,7 @@ def _parse_openai_responses(value: Any, model: str) -> ProviderResponse:
         reasoning=[trace for trace in reasoning if trace],
         tool_calls=tool_calls,
         finish_reason=incomplete_reason or ("stop" if status == "completed" else status),
-        usage=_usage_from_openai_responses(_field(value, "usage")),
+        usage=_usage(_field(value, "usage"), "responses"),
         provider_metadata={
             "id": _field(value, "id"),
             "status": status,
@@ -839,34 +893,25 @@ def _extract_openai_reasoning(msg: Any) -> list[str]:
     return [str(item).strip() for item in candidates if isinstance(item, str) and item.strip()]
 
 
-async def _execute_tool_call(call: ToolCall, tool_runtime: Dict[str, Any] | None) -> ToolResult:
-    fn = (tool_runtime or {}).get(call.name)
-    if fn is None:
-        return ToolResult(
-            tool_call_id=call.id,
-            provider_call_id=call.provider_call_id,
-            name=call.name,
-            content=json_content({"error": "tool_not_found", "name": call.name}),
-            is_error=True,
-        )
+async def _execute_tool_call(call: ToolCall, tool_runtime: dict[str, Any] | None) -> ToolResult:
+    result = ToolResult(
+        tool_call_id=call.id, provider_call_id=call.provider_call_id, name=call.name, content=""
+    )
     try:
-        output = fn(call.arguments)
-        if inspect.isawaitable(output):
-            output = await output
-        return ToolResult(
-            tool_call_id=call.id,
-            provider_call_id=call.provider_call_id,
-            name=call.name,
-            content=json_content(output),
-        )
-    except Exception as exc:
-        return ToolResult(
-            tool_call_id=call.id,
-            provider_call_id=call.provider_call_id,
-            name=call.name,
-            content=json_content({"error": "tool_exception", "detail": str(exc)}),
-            is_error=True,
-        )
+        if call.raw_arguments:
+            json.loads(call.raw_arguments)  # Malformed arguments must not execute as an empty dictionary.
+        function = (tool_runtime or {}).get(call.name)
+        if function is None:
+            result.is_error, output = True, {"error": "tool_not_found", "name": call.name}
+        else:
+            output = function(call.arguments)
+            if inspect.isawaitable(output):
+                output = await output
+    except Exception as error:
+        result.is_error, output = True, {"error": "tool_exception", "detail": str(error)}
+    result.content = json_content(output)
+    return result
+
 
 def _content_text(value: Any) -> str:
     if isinstance(value, str):
@@ -884,8 +929,7 @@ def _content_text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _openai_extra_body(provider: str, sampling: SamplingConfig,
-                       options: ProviderOptions) -> dict[str, Any]:
+def _openai_extra_body(provider: str, sampling: SamplingConfig, options: ProviderOptions) -> dict[str, Any]:
     body: dict[str, Any] = {}
     if provider in ("llama-server", "vllm", "unsloth"):
         if sampling.top_k is not None:
@@ -906,7 +950,8 @@ def _openai_extra_body(provider: str, sampling: SamplingConfig,
             if options.server_tools.enabled_tools:
                 body["enabled_tools"] = options.server_tools.enabled_tools
     if provider == "openrouter" and (
-        options.reasoning.effort or options.reasoning.budget_tokens is not None
+        options.reasoning.effort
+        or options.reasoning.budget_tokens is not None
         or options.reasoning.enabled is not None
     ):
         reasoning: dict[str, Any] = {}
@@ -922,24 +967,81 @@ def _openai_extra_body(provider: str, sampling: SamplingConfig,
     return body
 
 
-async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: str,
-                             model: str, msgs: list, sampling: SamplingConfig,
-                             options: ProviderOptions, tools: list | None,
-                             tool_choice: str | dict | None) -> tuple[ProviderResponse, dict]:
-    client = openai.AsyncOpenAI(api_key=api_key, base_url=base_url)
+@asynccontextmanager
+async def _client(provider: str, config: ProviderConfig):
+    if provider == "gemini":
+        from google import genai
+        from google.genai import types
+
+        http = {"http_options": types.HttpOptions(base_url=config.api_base)} if config.api_base else {}
+        client = genai.Client(api_key=config.api_key, **http)
+    elif provider == "anthropic":
+        import anthropic
+
+        base = {"base_url": config.api_base} if config.api_base else {}
+        client = anthropic.AsyncAnthropic(api_key=config.api_key, max_retries=0, **base)
+    else:
+        import openai
+
+        base = _openai_compat_base(provider, config.api_base)
+        client = openai.AsyncOpenAI(
+            api_key=_openai_compat_key(provider, config.api_key),
+            max_retries=0,
+            **({"base_url": base} if base is not None else {}),
+        )
+    try:
+        yield client
+    finally:
+        await (client.aio.aclose() if provider == "gemini" else client.close())
+
+
+async def _tool_loop(step, continue_with, request: ProviderRequest, runtime):
+    """Shared execution policy; adapters retain opaque native continuation state."""
+    reasoning, usage = [], None
+    for round_index in range(request.max_rounds):
+        current, native = await step()
+        reasoning.extend(current.reasoning)
+        usage = _add_usage(usage, current.usage)
+        current.reasoning, current.usage = list(dict.fromkeys(reasoning)), usage
+        if not current.tool_calls or not request.auto_execute_tools or not runtime:
+            return current
+        if round_index + 1 == request.max_rounds:
+            current.finish_reason = "tool_round_limit"
+            return current
+        results = await asyncio.gather(*(_execute_tool_call(call, runtime) for call in current.tool_calls))
+        continue_with(native, results)
+
+
+async def execute_request(
+    request: ProviderRequest, tool_runtime=None, *, prepared: PreparedMedia | None = None
+) -> ProviderResponse:
+    """Stateless execution: neither reads defaults nor mutates the caller's request."""
+    request = request.model_copy(deep=True)
+    prepared = prepared if prepared is not None else prepare_media(request)
+    request.options.extra_body = {**prepared.extensions, **request.options.extra_body}
+    adapter = {"anthropic": _call_anthropic, "gemini": _call_gemini}.get(
+        request.provider, _openai_compat_call_with_auto_tools
+    )
+    caps = _openai_capabilities(request.config.model_name)
+    if request.provider == "openai" and (caps.responses_only or (request.tools and caps.reasoning)):
+        adapter = _openai_responses_call
+    result = await adapter(request, prepared.content, tool_runtime)
+    result.provider_metadata["capture_reasoning"] = request.options.reasoning.capture
+    return result
+
+
+async def _openai_compat_chat(request: ProviderRequest, msgs: list) -> tuple[ProviderResponse, dict]:
+    provider, model = request.provider, request.config.model_name
+    sampling, options = request.sampling, request.options
     max_tokens_key = (
-        "max_completion_tokens"
-        if provider in ("openai", "openrouter", "vllm", "unsloth")
-        else "max_tokens"
+        "max_completion_tokens" if provider in ("openai", "openrouter", "vllm", "unsloth") else "max_tokens"
     )
     kwargs: dict[str, Any] = {
         "model": model,
         "messages": msgs,
         max_tokens_key: sampling.max_output_tokens,
     }
-    if tools:
-        kwargs["tools"] = tools
-        kwargs["tool_choice"] = tool_choice or "auto"
+    kwargs.update(adapt_tools(request.tools, provider))
 
     if provider == "openai":
         _validate_openai_extensions(options)
@@ -955,15 +1057,15 @@ async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: s
     if provider in ("ollama", "llama-server") and (
         options.reasoning.effort or options.reasoning.enabled is not None
     ):
-        kwargs["reasoning_effort"] = (
-            options.reasoning.effort
-            or ("medium" if options.reasoning.enabled else "none")
+        kwargs["reasoning_effort"] = options.reasoning.effort or (
+            "medium" if options.reasoning.enabled else "none"
         )
 
     extra_body = _openai_extra_body(provider, sampling, options)
     if extra_body:
         kwargs["extra_body"] = extra_body
-    r = await client.chat.completions.create(**kwargs)
+    async with _client(provider, request.config) as client:
+        r = await retry_api_call(client.chat.completions.create, **kwargs)
     choice = r.choices[0]
     msg = choice.message
     tool_calls = _extract_openai_tool_calls(msg)
@@ -976,7 +1078,7 @@ async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: s
         reasoning=_extract_openai_reasoning(msg),
         tool_calls=tool_calls,
         finish_reason=getattr(choice, "finish_reason", None),
-        usage=_usage_from_openai(getattr(r, "usage", None)),
+        usage=_usage(getattr(r, "usage", None), "chat"),
         provider_metadata={
             **(_openai_request_metadata(kwargs, sampling) if provider == "openai" else {}),
             "id": getattr(r, "id", None),
@@ -997,546 +1099,185 @@ async def _openai_compat_chat(*, provider: str, base_url: str | None, api_key: s
             assistant_payload[field] = _model_dump(value)
     return response, assistant_payload
 
-async def _openai_compat_call_with_auto_tools(*, provider: str, cfg: ProviderConfig,
-                                             system_prompt: str, supplemental_system_context: str,
-                                             user_content: object,
-                                             sampling: SamplingConfig, options: ProviderOptions,
-                                             tools_payload: dict, tool_runtime: Dict[str, Any] | None,
-                                             max_rounds: int = 4) -> ProviderResponse:
-    base_url = _openai_compat_base(provider, cfg.api_base)
-    api_key = _openai_compat_key(provider, cfg.api_key)
 
-    msgs = build_chat_messages(system_prompt, supplemental_system_context, user_content)
-    tools = tools_payload.get("tools")
-    tool_choice = tools_payload.get("tool_choice")
+async def _openai_compat_call_with_auto_tools(
+    request: ProviderRequest, user_content: Any, tool_runtime=None
+) -> ProviderResponse:
+    messages = build_chat_messages(request.system_prompt, request.supplemental_system_context, user_content)
 
-    collected_reasoning: list[str] = []
-    last: ProviderResponse | None = None
-    for _ in range(max_rounds):
-        current, assistant_payload = await _openai_compat_chat(
-            provider=provider, base_url=base_url, api_key=api_key,
-            model=cfg.model_name, msgs=msgs, sampling=sampling,
-            options=options, tools=tools, tool_choice=tool_choice,
+    async def step():
+        return await _openai_compat_chat(request, messages)
+
+    def continue_with(native, results):
+        messages.append(native)
+        messages.extend(
+            {"role": "tool", "tool_call_id": result.tool_call_id, "content": result.content}
+            for result in results
         )
-        last = current
-        collected_reasoning.extend(current.reasoning)
-        if not current.tool_calls or not tool_runtime:
-            current.reasoning = collected_reasoning
-            return current
 
-        msgs.append(assistant_payload)
-        results = await asyncio.gather(*(
-            _execute_tool_call(call, tool_runtime) for call in current.tool_calls
-        ))
-        for result in results:
-            msgs.append({
-                "role": "tool",
-                "tool_call_id": result.tool_call_id,
-                "content": result.content,
-            })
-    if last is None:
-        return ProviderResponse(provider=provider, model=cfg.model_name, finish_reason="tool_round_limit")
-    last.reasoning = collected_reasoning
-    last.finish_reason = "tool_round_limit"
-    return last
+    return await _tool_loop(step, continue_with, request, tool_runtime)
 
 
-async def _openai_responses_call(*, cfg: ProviderConfig, system_prompt: str,
-                                 supplemental_system_context: str, user_content: Any,
-                                 sampling: SamplingConfig, options: ProviderOptions,
-                                 tools: list[dict[str, Any]],
-                                 tool_runtime: Dict[str, Any] | None,
-                                 auto_execute_tools: bool,
-                                 max_rounds: int = 4) -> ProviderResponse:
-    """Call OpenAI's Responses API and preserve its item-based tool protocol."""
-    client = openai.AsyncOpenAI(api_key=cfg.api_key)
-    input_items: list[Any] = _openai_responses_input(user_content)
-    instructions = "\n\n".join(
-        value for value in (system_prompt, supplemental_system_context) if value
-    )
-
+async def _openai_responses_call(
+    request: ProviderRequest, user_content: Any, tool_runtime=None
+) -> ProviderResponse:
+    config, sampling, options = request.config, request.sampling, request.options
+    tools = adapt_openai_responses_tools(request.tools)
+    input_items = _openai_responses_input(user_content)
     _validate_openai_extensions(options)
-    controls = _openai_request_controls(cfg.model_name, sampling, options, responses=True)
+    kwargs = {
+        "model": config.model_name,
+        "input": input_items,
+        "max_output_tokens": sampling.max_output_tokens,
+        "tools": tools,
+        "tool_choice": "auto",
+        "store": False,
+        "include": ["reasoning.encrypted_content"],
+    }
+    instructions = request.instructions
+    if instructions:
+        kwargs["instructions"] = instructions
+    kwargs.update(_openai_request_controls(config.model_name, sampling, options, responses=True))
+    if options.extra_body:
+        kwargs["extra_body"] = options.extra_body
 
-    collected_reasoning: list[str] = []
-    total_usage: TokenUsage | None = None
-    last: ProviderResponse | None = None
-    for _ in range(max_rounds):
-        kwargs: dict[str, Any] = {
-            "model": cfg.model_name,
-            "input": input_items,
-            "max_output_tokens": sampling.max_output_tokens,
-            "tools": tools,
-            "tool_choice": "auto",
-            # Chat Completions is stateless. Keep that harness expectation
-            # while explicitly carrying Responses output items across rounds.
-            "store": False,
-            "include": ["reasoning.encrypted_content"],
-        }
-        if instructions:
-            kwargs["instructions"] = instructions
-        kwargs.update(controls)
-        if options.extra_body:
-            kwargs["extra_body"] = options.extra_body
-
-        logging.info("OpenAI effective controls: %s", _openai_request_metadata(kwargs, sampling))
-
-        raw = await client.responses.create(**kwargs)
-        current = _parse_openai_responses(raw, cfg.model_name)
-        current.provider_metadata.update(_openai_request_metadata(kwargs, sampling))
-        last = current
-        collected_reasoning.extend(current.reasoning)
-        total_usage = _add_usage(total_usage, current.usage)
-
-        if not current.tool_calls or not auto_execute_tools or not tool_runtime:
-            current.reasoning = collected_reasoning
-            current.usage = total_usage
-            return current
-
-        # Responses function-call and reasoning items are protocol state. They
-        # must be returned intact before their matching function_call_output.
-        input_items.extend(_field(raw, "output", []) or [])
-        results = await asyncio.gather(*(
-            _execute_tool_call(call, tool_runtime) for call in current.tool_calls
-        ))
-        for result in results:
-            input_items.append({
+    def continue_with(native, results):
+        input_items.extend(native)
+        input_items.extend(
+            {
                 "type": "function_call_output",
                 "call_id": result.provider_call_id or result.tool_call_id,
                 "output": result.content,
-            })
-
-    if last is None:
-        return ProviderResponse(
-            provider="openai", model=cfg.model_name,
-            finish_reason="tool_round_limit",
-            provider_metadata={"endpoint": "responses"},
-        )
-    last.reasoning = collected_reasoning
-    last.usage = total_usage
-    last.finish_reason = "tool_round_limit"
-    return last
-
-# ───────────────────────────  main entry  ──────────────────────────────────
-async def call_api_detailed(user_content: str, *, supplemental_system_context: str = "", system_prompt: str = "",
-                            conversation_id=None, temperature: float | None = None,
-                            top_p: float | None = None, frequency_penalty: float | None = None,
-                            presence_penalty: float | None = None, top_k: int | None = None,
-                            min_p: float | None = None, repetition_penalty: float | None = None,
-                            max_tokens: int | None = None,
-                            reasoning_enabled: bool | None = None,
-                            reasoning_effort: str | None = None,
-                            reasoning_budget_tokens: int | None = None,
-                            capture_reasoning: bool | None = None,
-                            image_paths: List[str] | None = None,
-                            audio_paths: List[str] | None = None,
-                            media_parts: Optional[List[Dict[str, Any] | MediaPart]] = None,
-                            api_type_override: str | None = None, model_override: str | None = None,
-                            tools: Optional[List[ToolSpec]] = None,
-                            tool_runtime: Optional[Dict[str, Any]] = None,
-                            auto_execute_tools: bool = False,
-                            provider_options: ProviderOptions | Dict[str, Any] | None = None,
-                            log_context: Dict[str, Any] | None = None) -> ProviderResponse:
-    """Send rendered user content plus any explicitly system-role instructions.
-
-    Agent prompt schemas should interpolate ``assembled_context`` into
-    ``user_content`` and leave ``supplemental_system_context`` empty.
-    """
-    temp = temperature if temperature is not None else api.temperature
-    p_val = top_p if top_p is not None else api.top_p
-    freq_pen = frequency_penalty if frequency_penalty is not None else api.frequency_penalty
-    pres_pen = presence_penalty if presence_penalty is not None else api.presence_penalty
-    provider = api_type_override or api.api_type
-    model    = model_override or api.model_name
-    if provider not in PROVIDER_TOOL_STYLE:
-        raise ValueError(f"Unsupported API type: {provider}")
-
-    prefix = provider.upper().replace("-", "_")
-    state_applies = provider == api.api_type
-    sampling = SamplingConfig(
-        temperature=temp,
-        top_p=p_val,
-        frequency_penalty=freq_pen,
-        presence_penalty=pres_pen,
-        top_k=top_k if top_k is not None else (api.top_k if state_applies else _env_int(f"{prefix}_TOP_K")),
-        min_p=min_p if min_p is not None else (api.min_p if state_applies else _env_float(f"{prefix}_MIN_P")),
-        repetition_penalty=(
-            repetition_penalty if repetition_penalty is not None
-            else (api.repetition_penalty if state_applies else _env_float(f"{prefix}_REPETITION_PENALTY"))
-        ),
-        max_output_tokens=(
-            max_tokens if max_tokens is not None
-            else (api.max_output_tokens if state_applies else (_env_int(f"{prefix}_MAX_OUTPUT_TOKENS", 12_000) or 12_000))
-        ),
-    )
-
-    options = (
-        provider_options
-        if isinstance(provider_options, ProviderOptions)
-        else ProviderOptions.model_validate(provider_options or {})
-    )
-    reasoning_fields = options.reasoning.model_fields_set
-    state_reasoning_enabled = api.reasoning_enabled if state_applies else _env_bool(f"{prefix}_ENABLE_THINKING")
-    state_reasoning_effort = api.reasoning_effort if state_applies else os.getenv(f"{prefix}_REASONING_EFFORT")
-    state_reasoning_budget = api.reasoning_budget_tokens if state_applies else _env_int(f"{prefix}_REASONING_BUDGET_TOKENS")
-    state_capture_reasoning = api.capture_reasoning if state_applies else True
-    resolved_reasoning = ReasoningConfig(
-        enabled=(
-            reasoning_enabled if reasoning_enabled is not None
-            else options.reasoning.enabled if "enabled" in reasoning_fields
-            else state_reasoning_enabled
-        ),
-        effort=(
-            reasoning_effort if reasoning_effort is not None
-            else options.reasoning.effort if "effort" in reasoning_fields
-            else state_reasoning_effort
-        ),
-        budget_tokens=(
-            reasoning_budget_tokens if reasoning_budget_tokens is not None
-            else options.reasoning.budget_tokens if "budget_tokens" in reasoning_fields
-            else state_reasoning_budget
-        ),
-        capture=(
-            capture_reasoning if capture_reasoning is not None
-            else options.reasoning.capture if "capture" in reasoning_fields
-            else state_capture_reasoning
-        ),
-    )
-    options.reasoning = resolved_reasoning
-    if provider_options is None and not options.server_tools.enabled:
-        options.server_tools.enabled = bool(_env_bool(f"{prefix}_ENABLE_TOOLS", False))
-    if provider_options is None and not options.server_tools.enabled_tools:
-        options.server_tools.enabled_tools = _env_list(f"{prefix}_ENABLED_TOOLS")
-    if provider == "unsloth":
-        _apply_unsloth_media_extensions(
-            options,
-            audio_paths=audio_paths or [],
-            media_parts=media_parts,
+            }
+            for result in results
         )
 
-    order_model = model
-    if api_type_override and not model_override:
-        try: order_model = get_api_config(provider, None).model_name
-        except Exception: pass
+    async with _client("openai", config) as client:
 
-    _console_preview("System prompt", system_prompt, Fore.LIGHTMAGENTA_EX)
-    if supplemental_system_context:
-        _console_preview("Supplemental system context", supplemental_system_context, Fore.LIGHTMAGENTA_EX)
-    _console_preview("User content", user_content, Fore.LIGHTCYAN_EX)
+        async def step():
+            raw = await retry_api_call(client.responses.create, **kwargs)
+            current = _parse_openai_responses(raw, config.model_name)
+            current.provider_metadata.update(_openai_request_metadata(kwargs, sampling))
+            return current, _field(raw, "output", []) or []
 
-    prepared_user_content, dims = prepare_multimodal_content(
-        user_content,
-        image_paths or [],
-        audio_paths or [],
-        provider,
-        order_model,
-        media_parts,
-    )
-    tools_payload = adapt_tools(tools, provider)
-    responses_tools = adapt_openai_responses_tools(tools) if provider == "openai" else []
+        return await _tool_loop(step, continue_with, request, tool_runtime)
 
-    async def dispatch() -> ProviderResponse:
-        if api_type_override and not model_override:
-            cfg = get_api_config(provider, None)
-        elif model_override:
-            cfg = get_api_config(provider, model_override)
+
+async def _call_anthropic(request: ProviderRequest, user_content: Any, tool_runtime=None) -> ProviderResponse:
+    config, sampling, options = request.config, request.sampling, request.options
+    tools_payload = adapt_tools(request.tools, request.provider)
+    sys = request.instructions or None
+    messages = [{"role": "user", "content": user_content}]
+    kwargs: dict[str, Any] = {
+        "model": config.model_name,
+        "messages": messages,
+        "max_tokens": sampling.max_output_tokens,
+    }
+    if not _anthropic_rejects_sampling(config.model_name):
+        kwargs["temperature"] = sampling.temperature
+        kwargs["top_p"] = sampling.top_p
+    if sys:
+        kwargs["system"] = sys
+    if (
+        not _anthropic_rejects_sampling(config.model_name)
+        and sampling.top_k is not None
+        and sampling.top_k >= 0
+    ):
+        kwargs["top_k"] = sampling.top_k
+    if tools_payload.get("tools"):
+        kwargs["tools"] = tools_payload["tools"]
+        kwargs["tool_choice"] = {"type": "auto"}
+    if options.reasoning.effort:
+        kwargs["output_config"] = {"effort": options.reasoning.effort}
+    if options.reasoning.enabled is False:
+        kwargs["thinking"] = {"type": "disabled"}
+    elif options.reasoning.enabled:
+        configured_type = options.reasoning.mode
+        thinking_type = configured_type or (
+            "adaptive" if _anthropic_prefers_adaptive(config.model_name) else "enabled"
+        )
+        display = "summarized" if options.reasoning.capture else "omitted"
+        if thinking_type == "adaptive":
+            kwargs["thinking"] = {"type": "adaptive", "display": display}
         else:
-            cfg = ProviderConfig(model_name=api.model_name, api_key=api.api_key, api_base=getattr(api,'api_base',None))
-            if provider != api.api_type:
-                cfg = get_api_config(provider, api.model_name)
-
-        logging.info("Call → %s | model=%s requested T=%.2f P=%.2f FP=%.2f PP=%.2f",
-                     provider, cfg.model_name, temp, p_val, freq_pen, pres_pen)
-
-        if provider in ("openai", "ollama", "llama-server", "openrouter", "vllm", "unsloth"):
-            if provider == "vllm" and not (cfg.api_base or "").rstrip("/").endswith(("/v1",)):
-                pass
-            if provider == "openai" and (
-                _openai_capabilities(cfg.model_name).responses_only
-                or (responses_tools and _is_openai_reasoning_model(cfg.model_name))
-            ):
-                return await _openai_responses_call(
-                    cfg=cfg,
-                    system_prompt=system_prompt,
-                    supplemental_system_context=supplemental_system_context,
-                    user_content=prepared_user_content,
-                    sampling=sampling,
-                    options=options,
-                    tools=responses_tools,
-                    tool_runtime=tool_runtime,
-                    auto_execute_tools=auto_execute_tools,
+            budget = options.reasoning.budget_tokens or 2048
+            if budget < 1024 or budget >= sampling.max_output_tokens:
+                raise ValueError(
+                    "Anthropic manual thinking budget must be at least 1024 and less than max_tokens"
                 )
-            if auto_execute_tools and tools_payload.get("tools"):
-                return await _openai_compat_call_with_auto_tools(
-                    provider=provider, cfg=cfg,
-                    system_prompt=system_prompt,
-                    supplemental_system_context=supplemental_system_context,
-                    user_content=prepared_user_content,
-                    sampling=sampling, options=options,
-                    tools_payload=tools_payload, tool_runtime=tool_runtime
-                )
-            return await _call_openai_compat(
-                provider,
-                prepared_user_content,
-                system_prompt=system_prompt,
-                supplemental_system_context=supplemental_system_context,
-                                             sampling=sampling, options=options,
-                                             config=cfg, tools_payload=tools_payload)
+            kwargs["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": budget,
+                "display": display,
+            }
+        if "temperature" in kwargs:
+            kwargs["temperature"] = 1.0
 
-        if provider == "anthropic":
-            return await _call_anthropic(
-                prepared_user_content,
-                system_prompt=system_prompt,
-                supplemental_system_context=supplemental_system_context,
-                                         sampling=sampling, options=options,
-                                         config=cfg, tools_payload=tools_payload,
-                                         tool_runtime=tool_runtime,
-                                         auto_execute_tools=auto_execute_tools)
-
-        if provider == "gemini":
-            return await _call_gemini(
-                prepared_user_content,
-                system_prompt=system_prompt,
-                supplemental_system_context=supplemental_system_context,
-                                      sampling=sampling, options=options,
-                                      config=cfg, tools_payload=tools_payload,
-                                      tool_runtime=tool_runtime,
-                                      auto_execute_tools=auto_execute_tools)
-
-        raise ValueError(provider)
-
-    started_at = datetime.now(timezone.utc).isoformat()
-    started_clock = time.perf_counter()
-    try:
-        result = await retry_api_call(dispatch)
-    except Exception as error:
-        await asyncio.wrap_future(log_api_record({
-            **(log_context or {}),
-            "timestamp": datetime.now(timezone.utc).isoformat(), "api_type": provider,
-            "model": model, "status": "failed", "started_at": started_at,
-            "duration_ms": (time.perf_counter() - started_clock) * 1000,
-            "error_type": type(error).__name__, "error": str(error),
-            "system_prompt": system_prompt, "supplemental_system_context": supplemental_system_context,
-            "user_content": user_content,
-        }))
-        raise
-    result.provider_metadata["capture_reasoning"] = options.reasoning.capture
-    response = result.as_agent_text(capture_reasoning=options.reasoning.capture)
-    _console_preview("Response", response, Fore.MAGENTA)
-
-    txt = (
-        f"{system_prompt}\n{supplemental_system_context}\n{user_content}"
-        if (system_prompt or supplemental_system_context)
-        else user_content
-    )
-    input_tok  = count_tokens(txt) + sum(calculate_image_tokens(w, h) for w, h in dims)
-    output_tok = count_tokens(response)
-    logging.info("Tokens → Input: %d | Output: %d | Total: %d", input_tok, output_tok, input_tok + output_tok)
-
-    logged_user_content = (
-        f"[Media] {user_content}"
-        if (image_paths or audio_paths or media_parts)
-        else user_content
-    )
-    await asyncio.wrap_future(log_api_record({
-        **(log_context or {}),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "conversation_id": conversation_id,
-        "started_at": started_at,
-        "duration_ms": (time.perf_counter() - started_clock) * 1000,
-        "sampling": sampling.model_dump(mode="json"),
-        "effective_parameters": result.provider_metadata.get("effective_parameters"),
-        "omitted_sampling_parameters": result.provider_metadata.get("omitted_sampling_parameters"),
-        "media": ([{"kind": "image", "source_uri": str(p), "capture_status": "ephemeral"} for p in image_paths or []]
-                  + [{"kind": "audio", "source_uri": str(p), "capture_status": "ephemeral"} for p in audio_paths or []]
-                  + [{"kind": m.type, "source_uri": m.path, "mime_type": m.mime_type, "capture_status": "ephemeral"}
-                     for m in _normalise_media_parts(user_content, [], [], media_parts) if m.path]),
-        "api_type": provider,
-        "model": model,
-        "system_prompt": system_prompt,
-        "supplemental_system_context": supplemental_system_context,
-        "user_content": user_content,
-        "ai_output": response,
-        "is_image": bool(image_paths),
-        "is_audio": bool(audio_paths),
-        "num_images": len(image_paths or []),
-        "num_audio": len(audio_paths or []),
-        "input_tokens": input_tok,
-        "output_tokens": output_tok,
-        "total_tokens": input_tok + output_tok,
-        "provider_response": result.model_dump(mode="json"),
-    }))
-    return result
-
-
-async def call_api(*args, **kwargs) -> str:
-    """Compatibility facade used by agent_core and every AgentRuntime."""
-    result = await call_api_detailed(*args, **kwargs)
-    capture = bool(result.provider_metadata.get("capture_reasoning", True))
-    return result.as_agent_text(capture_reasoning=capture)
-
-# ─────────────────────── openai-compatible (openai/ollama/llama-server/openrouter/vllm/unsloth) ─────────
-async def _call_openai_compat(provider: str, user_content, *, system_prompt,
-                              supplemental_system_context,
-                              sampling: SamplingConfig, options: ProviderOptions,
-                              config: ProviderConfig, tools_payload: dict) -> ProviderResponse:
-    base_url = _openai_compat_base(provider, config.api_base)
-    api_key = _openai_compat_key(provider, config.api_key)
-
-    msgs = build_chat_messages(system_prompt, supplemental_system_context, user_content)
-    response, _ = await _openai_compat_chat(
-        provider=provider, base_url=base_url, api_key=api_key,
-        model=config.model_name, msgs=msgs, sampling=sampling, options=options,
-        tools=tools_payload.get("tools"), tool_choice=tools_payload.get("tool_choice"),
-    )
-    return response
-
-# ─────────────────────── anthropic ─────────────────
-async def _call_anthropic(user_content, *, system_prompt, supplemental_system_context,
-                          sampling: SamplingConfig, options: ProviderOptions,
-                          config: ProviderConfig, tools_payload: dict,
-                          tool_runtime: Dict[str, Any] | None,
-                          auto_execute_tools: bool, max_rounds: int = 4) -> ProviderResponse:
-    client = anthropic.AsyncAnthropic(api_key=config.api_key)
-    sys = "\n\n".join(
-        [s for s in (system_prompt, supplemental_system_context) if s]
-    ) or None
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user_content}]
-    collected_reasoning: list[str] = []
-    last: ProviderResponse | None = None
-
-    for _ in range(max_rounds):
-        kwargs: dict[str, Any] = {
-            "model": config.model_name,
-            "messages": messages,
-            "max_tokens": sampling.max_output_tokens,
-        }
-        if not _anthropic_rejects_sampling(config.model_name):
-            kwargs["temperature"] = sampling.temperature
-            kwargs["top_p"] = sampling.top_p
-        if sys:
-            kwargs["system"] = sys
-        if (not _anthropic_rejects_sampling(config.model_name)
-                and sampling.top_k is not None and sampling.top_k >= 0):
-            kwargs["top_k"] = sampling.top_k
-        if tools_payload.get("tools"):
-            kwargs["tools"] = tools_payload["tools"]
-            kwargs["tool_choice"] = {"type": "auto"}
-        if options.reasoning.effort:
-            kwargs["output_config"] = {"effort": options.reasoning.effort}
-        if options.reasoning.enabled is False:
-            kwargs["thinking"] = {"type": "disabled"}
-        elif options.reasoning.enabled:
-            configured_type = os.getenv("ANTHROPIC_THINKING_TYPE", "").strip().lower()
-            thinking_type = configured_type or (
-                "adaptive" if _anthropic_prefers_adaptive(config.model_name) else "enabled"
-            )
-            display = "summarized" if options.reasoning.capture else "omitted"
-            if thinking_type == "adaptive":
-                kwargs["thinking"] = {"type": "adaptive", "display": display}
-            else:
-                budget = options.reasoning.budget_tokens or 2048
-                if budget < 1024 or budget >= sampling.max_output_tokens:
-                    raise ValueError(
-                        "Anthropic manual thinking budget must be at least 1024 "
-                        "and less than max_tokens"
-                    )
-                kwargs["thinking"] = {
-                    "type": "enabled",
-                    "budget_tokens": budget,
-                    "display": display,
-                }
-            if "temperature" in kwargs:
-                kwargs["temperature"] = 1.0
-
-        res = await client.messages.create(**kwargs)
-        text_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        tool_calls: list[ToolCall] = []
-        assistant_blocks: list[dict[str, Any]] = []
-        for block in res.content or []:
-            assistant_blocks.append(_model_dump(block))
-            block_type = getattr(block, "type", None)
-            if block_type == "text" and getattr(block, "text", None):
-                text_parts.append(block.text)
-            elif block_type == "thinking" and getattr(block, "thinking", None):
-                reasoning_parts.append(block.thinking)
-            elif block_type == "tool_use":
-                args, raw = _normalise_arguments(getattr(block, "input", {}) or {})
-                tool_calls.append(ToolCall(
-                    id=getattr(block, "id", None) or f"toolu_{len(tool_calls)}",
-                    provider_call_id=getattr(block, "id", None),
-                    name=getattr(block, "name", None) or "unknown_tool",
-                    arguments=args,
-                    raw_arguments=raw,
-                ))
-
-        usage_obj = getattr(res, "usage", None)
-        usage = None
-        if usage_obj is not None:
-            input_tokens = int(getattr(usage_obj, "input_tokens", 0) or 0)
-            output_tokens = int(getattr(usage_obj, "output_tokens", 0) or 0)
-            usage = TokenUsage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                total_tokens=input_tokens + output_tokens,
-                cached_tokens=int(getattr(usage_obj, "cache_read_input_tokens", 0) or 0),
-            )
-        current = ProviderResponse(
-            provider="anthropic",
-            model=getattr(res, "model", None) or config.model_name,
-            content="\n".join(text_parts).strip(),
-            reasoning=reasoning_parts,
-            tool_calls=tool_calls,
-            finish_reason=getattr(res, "stop_reason", None),
-            usage=usage,
-            provider_metadata={"id": getattr(res, "id", None)},
+    def continue_with(native, results):
+        messages.append({"role": "assistant", "content": native})
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": result.provider_call_id or result.tool_call_id,
+                        "content": result.content,
+                        **({"is_error": True} if result.is_error else {}),
+                    }
+                    for result in results
+                ],
+            }
         )
-        last = current
-        collected_reasoning.extend(reasoning_parts)
-        if not tool_calls or not auto_execute_tools or not tool_runtime:
-            current.reasoning = collected_reasoning
-            return current
 
-        messages.append({"role": "assistant", "content": assistant_blocks})
-        results = await asyncio.gather(*(
-            _execute_tool_call(call, tool_runtime) for call in tool_calls
-        ))
-        messages.append({
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "tool_use_id": result.provider_call_id or result.tool_call_id,
-                "content": result.content,
-                **({"is_error": True} if result.is_error else {}),
-            } for result in results],
-        })
+    async with _client("anthropic", config) as client:
 
-    if last is None:
-        return ProviderResponse(provider="anthropic", model=config.model_name, finish_reason="tool_round_limit")
-    last.reasoning = collected_reasoning
-    last.finish_reason = "tool_round_limit"
-    return last
+        async def step():
+            res = await retry_api_call(client.messages.create, **kwargs)
+            text_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            tool_calls: list[ToolCall] = []
+            assistant_blocks: list[dict[str, Any]] = []
+            for block in res.content or []:
+                assistant_blocks.append(_model_dump(block))
+                block_type = getattr(block, "type", None)
+                if block_type == "text" and getattr(block, "text", None):
+                    text_parts.append(block.text)
+                elif block_type == "thinking" and getattr(block, "thinking", None):
+                    reasoning_parts.append(block.thinking)
+                elif block_type == "tool_use":
+                    args, raw = _normalise_arguments(getattr(block, "input", {}) or {})
+                    tool_calls.append(
+                        ToolCall(
+                            id=getattr(block, "id", None) or f"toolu_{len(tool_calls)}",
+                            provider_call_id=getattr(block, "id", None),
+                            name=getattr(block, "name", None) or "unknown_tool",
+                            arguments=args,
+                            raw_arguments=raw,
+                        )
+                    )
 
-# ─────────────────────── gemini ─────────────────
-def _mime(p): return mimetypes.guess_type(p)[0] or "image/jpeg"
+            current = ProviderResponse(
+                provider="anthropic",
+                model=getattr(res, "model", None) or config.model_name,
+                content="\n".join(text_parts).strip(),
+                reasoning=reasoning_parts,
+                tool_calls=tool_calls,
+                finish_reason=getattr(res, "stop_reason", None),
+                usage=_usage(getattr(res, "usage", None), "anthropic"),
+                provider_metadata={"id": getattr(res, "id", None)},
+            )
+            return current, assistant_blocks
 
-def _gemini_parts_from_paths(paths):
-    ps=[]
-    for p in paths:
-        b=open(p,"rb").read()
-        ps.append(types.Part.from_bytes(data=b,mime_type=_mime(p)))
-    return ps
+        return await _tool_loop(step, continue_with, request, tool_runtime)
 
-async def _call_gemini(user_content, *, system_prompt, supplemental_system_context,
-                       sampling: SamplingConfig, options: ProviderOptions,
-                       config: ProviderConfig, tools_payload: dict,
-                       tool_runtime: Dict[str, Any] | None,
-                       auto_execute_tools: bool, max_rounds: int = 4) -> ProviderResponse:
-    client = genai.Client(api_key=config.api_key)
-    sys = "\n\n".join(
-        [s for s in (system_prompt, supplemental_system_context) if s]
-    ) or None
+
+async def _call_gemini(request: ProviderRequest, user_content: Any, tool_runtime=None) -> ProviderResponse:
+    from google.genai import types
+
+    config, sampling, options = request.config, request.sampling, request.options
+    tools_payload = adapt_tools(request.tools, request.provider)
+    sys = request.instructions or None
     raw_parts = user_content if isinstance(user_content, list) else [str(user_content)]
     input_parts = [part if isinstance(part, types.Part) else types.Part(text=str(part)) for part in raw_parts]
     contents: list[types.Content] = [types.Content(role="user", parts=input_parts)]
@@ -1553,9 +1294,8 @@ async def _call_gemini(user_content, *, system_prompt, supplemental_system_conte
         thinking_kwargs: dict[str, Any] = {"include_thoughts": options.reasoning.capture}
         is_gemini_3 = "gemini-3" in config.model_name.lower()
         if is_gemini_3:
-            thinking_kwargs["thinking_level"] = (
-                options.reasoning.effort
-                or ("medium" if options.reasoning.enabled else "minimal")
+            thinking_kwargs["thinking_level"] = options.reasoning.effort or (
+                "medium" if options.reasoning.enabled else "minimal"
             )
         elif options.reasoning.budget_tokens is not None:
             thinking_kwargs["thinking_budget"] = options.reasoning.budget_tokens
@@ -1581,14 +1321,35 @@ async def _call_gemini(user_content, *, system_prompt, supplemental_system_conte
         config_kwargs["thinking_config"] = thinking_config
     cfg = types.GenerateContentConfig(**config_kwargs)
 
-    collected_reasoning: list[str] = []
-    last: ProviderResponse | None = None
-    try:
-        for _ in range(max_rounds):
-            response = await client.aio.models.generate_content(
-                model=config.model_name,
-                contents=contents,
-                config=cfg,
+    def continue_with(native, results):
+        if native is not None:
+            contents.append(native)
+        response_parts_for_tools = []
+        for result in results:
+            try:
+                parsed_content = json.loads(result.content)
+            except Exception:
+                parsed_content = {"result": result.content}
+            if not isinstance(parsed_content, dict):
+                parsed_content = {"result": parsed_content}
+            if result.is_error:
+                parsed_content.setdefault("error", True)
+            response_parts_for_tools.append(
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id=result.provider_call_id,
+                        name=result.name,
+                        response=parsed_content,
+                    )
+                )
+            )
+        contents.append(types.Content(role="user", parts=response_parts_for_tools))
+
+    async with _client("gemini", config) as client:
+
+        async def step():
+            response = await retry_api_call(
+                client.aio.models.generate_content, model=config.model_name, contents=contents, config=cfg
             )
             candidates = getattr(response, "candidates", None) or []
             candidate = candidates[0] if candidates else None
@@ -1607,32 +1368,25 @@ async def _call_gemini(user_content, *, system_prompt, supplemental_system_conte
                         text_parts.append(text_value)
                 signature = getattr(part, "thought_signature", None)
                 if signature:
-                    signatures.append(base64.b64encode(signature).decode() if isinstance(signature, bytes) else str(signature))
+                    signatures.append(
+                        base64.b64encode(signature).decode()
+                        if isinstance(signature, bytes)
+                        else str(signature)
+                    )
                 function_call = getattr(part, "function_call", None)
                 if function_call:
                     provider_call_id = getattr(function_call, "id", None)
                     args, raw = _normalise_arguments(getattr(function_call, "args", {}) or {})
-                    tool_calls.append(ToolCall(
-                        id=provider_call_id or f"gemini_{len(tool_calls)}",
-                        provider_call_id=provider_call_id,
-                        name=getattr(function_call, "name", None) or "unknown_tool",
-                        arguments=args,
-                        raw_arguments=raw,
-                    ))
+                    tool_calls.append(
+                        ToolCall(
+                            id=provider_call_id or f"gemini_{len(tool_calls)}",
+                            provider_call_id=provider_call_id,
+                            name=getattr(function_call, "name", None) or "unknown_tool",
+                            arguments=args,
+                            raw_arguments=raw,
+                        )
+                    )
 
-            usage_meta = getattr(response, "usage_metadata", None)
-            usage = None
-            if usage_meta is not None:
-                input_tokens = int(getattr(usage_meta, "prompt_token_count", 0) or 0)
-                output_tokens = int(getattr(usage_meta, "candidates_token_count", 0) or 0)
-                total_tokens = int(getattr(usage_meta, "total_token_count", input_tokens + output_tokens) or 0)
-                usage = TokenUsage(
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=total_tokens,
-                    reasoning_tokens=int(getattr(usage_meta, "thoughts_token_count", 0) or 0),
-                    cached_tokens=int(getattr(usage_meta, "cached_content_token_count", 0) or 0),
-                )
             current = ProviderResponse(
                 provider="gemini",
                 model=getattr(response, "model_version", None) or config.model_name,
@@ -1640,61 +1394,122 @@ async def _call_gemini(user_content, *, system_prompt, supplemental_system_conte
                 reasoning=reasoning_parts,
                 tool_calls=tool_calls,
                 finish_reason=str(getattr(candidate, "finish_reason", "") or "") or None,
-                usage=usage,
+                usage=_usage(getattr(response, "usage_metadata", None), "gemini"),
                 provider_metadata={"thought_signatures": signatures},
             )
-            last = current
-            collected_reasoning.extend(reasoning_parts)
-            if not tool_calls or not auto_execute_tools or not tool_runtime:
-                current.reasoning = collected_reasoning
-                return current
+            return current, candidate_content
 
-            if candidate_content is not None:
-                contents.append(candidate_content)
-            results = await asyncio.gather(*(
-                _execute_tool_call(call, tool_runtime) for call in tool_calls
-            ))
-            response_parts_for_tools = []
-            for result in results:
-                try:
-                    parsed_content = json.loads(result.content)
-                except Exception:
-                    parsed_content = {"result": result.content}
-                if not isinstance(parsed_content, dict):
-                    parsed_content = {"result": parsed_content}
-                if result.is_error:
-                    parsed_content.setdefault("error", True)
-                response_parts_for_tools.append(types.Part(
-                    function_response=types.FunctionResponse(
-                        id=result.provider_call_id,
-                        name=result.name,
-                        response=parsed_content,
-                    )
-                ))
-            contents.append(types.Content(role="user", parts=response_parts_for_tools))
-    finally:
-        await client.aio.aclose()
+        return await _tool_loop(step, continue_with, request, tool_runtime)
 
-    if last is None:
-        return ProviderResponse(provider="gemini", model=config.model_name, finish_reason="tool_round_limit")
-    last.reasoning = collected_reasoning
-    last.finish_reason = "tool_round_limit"
-    return last
 
-# ─────────────────────── embeddings helper ────────────────────
-async def get_embeddings(text: str | list[str],
-                         provider: str | None = None,
-                         model: str | None = None,
-                         max_tokens: int | None = None,
-                         api_base: str | None = None,
-                         task: str = 'similarity',
-                         titles: list[str | None] | None = None,
-                         allow_compression: bool = True):
+# Observation and SQL logging
+
+
+def preview(label: str, text: str | None, color: str) -> None:
+    text = text or ""
+    print(color + f"{label} ({len(text)} chars)\n{text}")
+
+
+def log_api_record_for(state: APIState, data: dict):
+    from bot_config import config
+    from log_store import get_store
+
+    if config.logging.enable_sql:
+        return get_store(state.bot_id, state.log_db_path or None).submit(data, source="api")
+    future = Future()
+    future.set_result(None)
+    return future
+
+
+def build_record(
+    request: ProviderRequest,
+    prepared: PreparedMedia | None,
+    result: ProviderResponse | None,
+    error: Exception | None,
+    *,
+    conversation_id,
+    context,
+    started_at,
+    clock,
+) -> dict:
+    record = {
+        **(context or {}),
+        "timestamp": datetime.now(UTC).isoformat(),
+        "started_at": started_at,
+        "duration_ms": (time.perf_counter() - clock) * 1000,
+        "conversation_id": conversation_id,
+        "api_type": request.provider,
+        "model": request.config.model_name,
+        "system_prompt": request.system_prompt,
+        "supplemental_system_context": request.supplemental_system_context,
+        "user_content": request.user_content,
+        "sampling": request.sampling.model_dump(mode="json"),
+    }
+    if error is not None:
+        return {**record, "status": "failed", "error_type": type(error).__name__, "error": str(error)}
+    if result is None:
+        return {**record, "status": "cancelled"}
+    from tokenizer import calculate_image_tokens, count_tokens
+
+    output = result.as_agent_text(capture_reasoning=request.options.reasoning.capture)
+    text = "\n".join(
+        [
+            request.system_prompt,
+            request.supplemental_system_context,
+            *(part.text for part in request.media if part.type == "text"),
+        ]
+    )
+    input_tokens = count_tokens(text) + sum(calculate_image_tokens(*size) for size in prepared.dimensions)
+    output_tokens = count_tokens(output)
+    metadata = result.provider_metadata
+    counts = {kind: sum(part.type == kind for part in request.media) for kind in ("image", "audio")}
+    return {
+        **record,
+        "ai_output": output,
+        "effective_parameters": metadata.get("effective_parameters"),
+        "omitted_sampling_parameters": metadata.get("omitted_sampling_parameters"),
+        "media": [
+            {
+                "kind": part.type,
+                "source_uri": part.path,
+                "mime_type": part.mime_type,
+                "capture_status": "ephemeral",
+            }
+            for part in request.media
+            if part.path
+        ],
+        "is_image": bool(counts["image"]),
+        "is_audio": bool(counts["audio"]),
+        "num_images": counts["image"],
+        "num_audio": counts["audio"],
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "provider_response": result.model_dump(mode="json"),
+    }
+
+
+# Embedding transport
+
+
+async def get_embeddings(
+    text: str | list[str],
+    provider: str | None = None,
+    model: str | None = None,
+    max_tokens: int | None = None,
+    api_base: str | None = None,
+    task: str = "similarity",
+    titles: list[str | None] | None = None,
+    allow_compression: bool = True,
+    *,
+    state=None,
+):
     """Create embeddings through each provider's documented native route.
 
     The return ABI is intentionally unchanged: one vector for a string input,
     or a list of vectors for a list input.
     """
+    active = state if state is not None else api
     single = isinstance(text, str)
     original_items = [text] if single else list(text)
     if not original_items:
@@ -1702,18 +1517,19 @@ async def get_embeddings(text: str | list[str],
     item_titles = titles if titles is not None else [None] * len(original_items)
 
     from bot_config import config as bot_settings
+
     selected = bot_settings.embedding
     if provider is None:
         provider, model = selected.provider, model or selected.model
         api_base = api_base or selected.api_base
         max_tokens = max_tokens or selected.max_embed_tokens
     max_tokens = max_tokens or 256
-    if provider not in PROVIDER_TOOL_STYLE:
+    if provider not in PROVIDERS:
         raise ValueError(f"Unsupported API type: {provider}")
 
-    state_applies = provider == api.api_type and bool(api.model_name)
+    state_applies = provider == active.api_type and bool(active.model_name)
     cfg = (
-        ProviderConfig(model_name=api.model_name, api_key=api.api_key, api_base=api.api_base)
+        ProviderConfig(model_name=active.model_name, api_key=active.api_key, api_base=active.api_base)
         if state_applies
         else get_api_config(provider)
     )
@@ -1723,56 +1539,71 @@ async def get_embeddings(text: str | list[str],
     if provider == "anthropic":
         raise ValueError("Anthropic does not expose an embeddings endpoint")
 
-    if provider == "gemini":
-        embed_model = model or os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
-        prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
-            api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens, task=task, titles=item_titles,
-            allow_compression=allow_compression)
-        text = prepared.inputs[0] if single else prepared.inputs
-        client = genai.Client(api_key=cfg.api_key)
-        try:
-            res = await client.aio.models.embed_content(model=embed_model, contents=text)
-            vectors = [embedding.values for embedding in (res.embeddings or [])]
-        finally:
-            await client.aio.aclose()
-        if not vectors:
-            raise RuntimeError("Gemini returned no embedding vectors")
-        return vectors[0] if isinstance(text, str) else vectors
+    from embedding_preparation import prepare_embedding_inputs
 
     default_models = {
         "openai": "text-embedding-3-small",
         "ollama": "all-minilm:latest",
-        "llama-server": cfg.model_name,
-        "vllm": cfg.model_name,
         "openrouter": "openai/text-embedding-3-small",
-        "unsloth": cfg.model_name,
+        "gemini": "gemini-embedding-001",
     }
-    embed_model = model or os.getenv(f"{prefix}_EMBED_MODEL") or default_models[provider]
-    prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
-        api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens, task=task, titles=item_titles,
-        allow_compression=allow_compression)
+    embed_model = model or os.getenv(f"{prefix}_EMBED_MODEL") or default_models.get(provider, cfg.model_name)
+    preparation = dict(
+        provider=provider,
+        model=embed_model,
+        api_base=embedding_base,
+        api_key=cfg.api_key,
+        max_tokens=max_tokens,
+        task=task,
+        titles=item_titles,
+        allow_compression=allow_compression,
+    )
+    prepared = await prepare_embedding_inputs(original_items, **preparation)
     text = prepared.inputs[0] if single else prepared.inputs
+    if provider == "gemini":
+        from google import genai
+        from google.genai import types
+
+        http = {"http_options": types.HttpOptions(base_url=embedding_base)} if embedding_base else {}
+        client = genai.Client(api_key=cfg.api_key, **http)
+        try:
+            res = await client.aio.models.embed_content(model=embed_model, contents=text)
+            vectors = [embedding.values for embedding in res.embeddings or []]
+        finally:
+            await client.aio.aclose()
+        if len(vectors) != len(original_items):
+            raise RuntimeError("Gemini returned an unexpected embedding vector count")
+        return vectors[0] if single else vectors
+    import openai
+
     client = openai.AsyncOpenAI(
         api_key=_openai_compat_key(provider, cfg.api_key),
         max_retries=0,  # Size errors need preparation, not repeated identical requests.
-        **({"base_url": _openai_compat_base(provider, embedding_base)} if provider != "openai" else {}),
+        **({"base_url": _openai_compat_base(provider, embedding_base)} if embedding_base else {}),
     )
     try:
         try:
             res = await client.embeddings.create(model=embed_model, input=text)
         except openai.APIStatusError as error:
-            match = re.search(r'(?:current batch size:\s*|max context size\s*\(|available context size\s*\()(\d+)', str(error))
-            if provider != 'llama-server' or not match or int(match[1]) >= prepared.budget:
+            match = re.search(
+                r"(?:current batch size:\s*|max context size\s*\(|available context size\s*\()(\d+)",
+                str(error),
+            )
+            if provider != "llama-server" or not match or int(match[1]) >= prepared.budget:
                 raise
             runtime_limit = int(match[1])
             if not allow_compression:
                 from embedding_preparation import EmbeddingCapacityError
+
                 raise EmbeddingCapacityError(runtime_limit) from error
-            logging.warning('Embedding server limit %d is below configured budget %d; fitting original items and retrying once',
-                            runtime_limit, max_tokens)
-            prepared = await prepare_embedding_inputs(original_items, provider=provider, model=embed_model,
-                api_base=embedding_base, api_key=cfg.api_key, max_tokens=max_tokens,
-                task=task, titles=item_titles, server_limit=runtime_limit)
+            logging.warning(
+                "Embedding server limit %d is below budget %d; fitting original items and retrying once",
+                runtime_limit,
+                max_tokens,
+            )
+            prepared = await prepare_embedding_inputs(
+                original_items, **preparation, server_limit=runtime_limit
+            )
             text = prepared.inputs[0] if single else prepared.inputs
             res = await client.embeddings.create(model=embed_model, input=text)
     finally:
@@ -1783,54 +1614,45 @@ async def get_embeddings(text: str | list[str],
         raise RuntimeError(f"{provider} returned an unexpected embedding vector count")
     return vectors[0] if isinstance(text, str) else vectors
 
+
 get_embeddings.lossless_passages = True
 
 
-async def get_embedding_sets(texts, *, task='document', profile=None, max_passages=None):
-    """Explicit multi-passage API; the single-vector API keeps its old shape."""
-    from embedding_service import EmbeddingService
-    return await EmbeddingService(profile, get_embeddings).sets(
-        texts, task=task, max_passages=max_passages)
+# Interactive CLI
 
-# ─────────────────────────── tool example ───────────────────────────
-def tool_get_time(_: dict):
-    return {"utc_time": datetime.now(timezone.utc).isoformat()}
 
-TOOL_RUNTIME = {"get_time": tool_get_time}
-
-TOOL_SPECS = [
-    ToolSpec(
-        name="get_time",
-        description="Return current UTC time",
-        parameters={"type":"object","properties":{},"required":[]}
+def main():
+    parser = argparse.ArgumentParser(description="Multi-provider LLM client")
+    parser.add_argument("--api", required=True, choices=PROVIDERS)
+    parser.add_argument("--model")
+    parser.add_argument("--tools", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    initialize_api_client(args)
+    tools = (
+        [
+            ToolSpec(
+                name="get_time",
+                description="Return current UTC time",
+                parameters={"type": "object", "properties": {}, "required": []},
+            )
+        ]
+        if args.tools
+        else []
     )
-]
-
-# ───────────────────────────  cli  ─────────────────────────────────────────
-if __name__ == "__main__":
-    import argparse, asyncio as _aio
-    ap = argparse.ArgumentParser(description="Multi-API LLM client")
-    ap.add_argument("--api", required=True,
-                    choices=["ollama", "llama-server", "openai", "anthropic", "vllm", "openrouter", "gemini", "unsloth"])
-    ap.add_argument("--model", help="model override")
-    ap.add_argument("--tools", action="store_true", help="enable tool calling (example: get_time)")
-    args = ap.parse_args()
-
-    cfg = get_api_config(args.api, args.model)
-    api.api_type   = args.api
-    api.model_name = cfg.model_name
-    api.api_base   = cfg.api_base
-    api.api_key    = cfg.api_key
-
+    runtime = {"get_time": lambda _: {"utc_time": datetime.now(UTC).isoformat()}}
     while True:
         try:
-            user_in = input(">>> ")
-            if user_in.lower() in ("quit", "exit"): break
-            _aio.run(call_api(
-                user_in,
-                tools=TOOL_SPECS if args.tools else None,
-                tool_runtime=TOOL_RUNTIME if args.tools else None,
-                auto_execute_tools=bool(args.tools) and args.api in ("openai","ollama","llama-server","openrouter","vllm","unsloth")
-            ))
-        except KeyboardInterrupt:
+            content = input(">>> ")
+            if content.lower() in ("quit", "exit"):
+                break
+            asyncio.run(call_api(content, tools=tools, tool_runtime=runtime, auto_execute_tools=args.tools))
+        except (KeyboardInterrupt, EOFError):
             break
+
+
+_console_preview = preview
+
+
+if __name__ == "__main__":
+    main()

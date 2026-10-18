@@ -6,11 +6,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import openai
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import api_client
 import bot_config
+import embedding_preparation
 from tui import embedding_service as embeddings
 
 
@@ -22,6 +24,7 @@ def test_tui_entrypoint_imports_in_clean_python_process():
         "assert str(Path.cwd() / 'agent') not in sys.path; "
         "sys.path.insert(0, str(Path.cwd())); "
         "import run_tui; import tui.embedding_service; "
+        "assert not {'openai', 'anthropic', 'google.genai'}.intersection(sys.modules); "
         "import bot_config; "
         "assert tui.embedding_service.EmbeddingConfig is bot_config.EmbeddingConfig; "
         "print('TUI startup imports OK')"], cwd=root, capture_output=True, text=True, timeout=30)
@@ -61,10 +64,10 @@ def test_embedding_endpoint_is_independent_of_chat_and_closes_client(monkeypatch
             self.embeddings = SimpleNamespace(create=create)
         async def close(self):
             captured['closed'] = True
-    monkeypatch.setattr(api_client.openai, 'AsyncOpenAI', Client)
+    monkeypatch.setattr(openai, 'AsyncOpenAI', Client)
     async def prepare(texts, **kwargs):
         return SimpleNamespace(inputs=texts)
-    monkeypatch.setattr(api_client, 'prepare_embedding_inputs', prepare)
+    monkeypatch.setattr(embedding_preparation, 'prepare_embedding_inputs', prepare)
     vector = asyncio.run(api_client.get_embeddings('hello', provider='llama-server',
         model='embeddinggemma', api_base='http://127.0.0.1:9931'))
     assert vector == [1., 2., 3.]

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import openai
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 import api_client
@@ -135,18 +136,18 @@ def test_only_explicit_size_errors_retry_original_items_once(monkeypatch, messag
                 captured.append(kwargs['input'])
                 if len(captured) == 1:
                     response = httpx.Response(500, request=httpx.Request('POST', 'http://localhost/v1/embeddings'))
-                    raise api_client.openai.InternalServerError(message, response=response, body={'error': {'message': message}})
+                    raise openai.InternalServerError(message, response=response, body={'error': {'message': message}})
                 return SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[1., 2.])])
             self.embeddings = SimpleNamespace(create=create)
         async def close(self): pass
-    monkeypatch.setattr(api_client.openai, 'AsyncOpenAI', Client)
+    monkeypatch.setattr(openai, 'AsyncOpenAI', Client)
     if retries == 2:
         assert asyncio.run(api_client.get_embeddings(text, provider='llama-server',
             model='embeddinggemma-2', max_tokens=200, task='document')) == [1., 2.]
         assert captured[0] == 'title: none | text: ' + text
         assert len(captured[1].split()) + 1 <= 60
     else:
-        with pytest.raises(api_client.openai.InternalServerError):
+        with pytest.raises(openai.InternalServerError):
             asyncio.run(api_client.get_embeddings(text, provider='llama-server',
                 model='embeddinggemma-2', max_tokens=200, task='document'))
     assert len(captured) == retries

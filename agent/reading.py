@@ -179,7 +179,7 @@ class ReadingProcessor:
                 raise ValueError("book_id must be one of the supplied candidates")
             await self.bookshelf.start_book(self.reader_id, book_id)
             chosen["id"] = book_id
-            return {"started": book_id}
+            return f"## Reading started\n\nBook ID: `{book_id}`"
 
         spec = ToolSpec(
             name="bookshelf_begin",

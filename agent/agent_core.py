@@ -30,7 +30,7 @@ from runtime import AgentRuntime
 from temporality import TemporalParser
 from thinking_trace import separate_thinking_traces, store_thinking_traces
 from tools.webSCRAPE import scrape_webpage
-from tools.anyDOCER import decode_and_compress, is_document
+from tools.anyDOCER import decode_bytes, is_document, prepare_attachment_text
 from attention import format_themes_for_prompt
 
 
@@ -570,12 +570,7 @@ async def process_files(
                         continue
                 elif is_potentially_document:
                     try:
-                        doc = await decode_and_compress(
-                            await att.read(),
-                            att.filename,
-                            threshold_chars=config.files.chronpress_threshold,
-                            target_chars=config.files.chronpress_target_chars,
-                        )
+                        doc = await decode_bytes(await att.read(), att.filename)
                         if doc["content_type"] == "none":
                             await adapter.send(
                                 msg.channel_id,
@@ -583,12 +578,11 @@ async def process_files(
                                 "encrypted, corrupt, or an unsupported variant.",
                             )
                             continue
-                        content = doc["content"]
-                        # chronpress already applied above the threshold; hybrid/truncate
-                        # modes still cap the tail so context stays bounded.
-                        if config.files.text_ingestion_mode in ("truncate", "hybrid"):
-                            if len(content) > config.files.truncate_length:
-                                content = content[: config.files.truncate_length]
+                        content = await prepare_attachment_text(
+                            doc["content"],
+                            target_chars=config.files.chronpress_target_chars,
+                            use_chronpression=config.files.use_chronpression,
+                        )
                         text_contents.append({"filename": att.filename, "content": content})
                         processed_as_text = True
                     except Exception as e:
@@ -597,18 +591,11 @@ async def process_files(
                 elif is_potentially_text:
                     try:
                         content = (await att.read()).decode("utf-8")
-                        mode = config.files.text_ingestion_mode
-                        if mode == "truncate":
-                            if len(content) > config.files.truncate_length:
-                                content = content[: config.files.truncate_length]
-                        elif mode == "chronpress":
-                            if len(content) > config.files.chronpress_threshold:
-                                content = await _smart_compress(content)
-                        elif mode == "hybrid":
-                            if len(content) > config.files.chronpress_threshold:
-                                content = await _smart_compress(content)
-                            if len(content) > config.files.truncate_length:
-                                content = content[: config.files.truncate_length]
+                        content = await prepare_attachment_text(
+                            content,
+                            target_chars=config.files.chronpress_target_chars,
+                            use_chronpression=config.files.use_chronpression,
+                        )
                         text_contents.append({"filename": att.filename, "content": content})
                         processed_as_text = True
                     except UnicodeDecodeError:
@@ -708,7 +695,7 @@ async def process_files(
                 audio_files="\n".join(audio_files),
                 video_files="\n".join(video_files),
                 text_files="\n".join(
-                    f"{t['filename']}: {truncate_middle(t['content'], 1000)}"
+                    f"{t['filename']}: {t['content']}"
                     for t in text_contents
                 ),
                 user_message=user_message or PROMPTS.default_files_message,
@@ -716,7 +703,7 @@ async def process_files(
             ).lstrip() if prompt_tpl else _fallback_prompt(
                 "combined", assembled_context=sanitized_assembled_context, image_files="\n".join(image_files),
                 audio_files="\n".join(audio_files), video_files="\n".join(video_files),
-                text_files="\n".join(f"{t['filename']}: {truncate_middle(t['content'], 1000)}" for t in text_contents),
+                text_files="\n".join(f"{t['filename']}: {t['content']}" for t in text_contents),
                 filename="", user_message=user_message, user_name=user_name
             )
             system_prompt = (
@@ -837,7 +824,7 @@ async def process_files(
                 for fd in text_contents:
                     file_context += PROMPTS.file_contents_entry.format(
                         filename=fd['filename'],
-                        content=truncate_middle(fd['content'], max_tokens=config.conversation.truncation_length),
+                        content=fd['content'],
                     )
             if image_files:
                 file_context += PROMPTS.images_analyzed_line.format(files=', '.join(image_files))
@@ -1043,16 +1030,3 @@ def _has_supported_files(attachments: List) -> bool:
         ) or is_document(att.filename, att.content_type):
             return True
     return False
-
-
-async def _smart_compress(text: str) -> str:
-    target_chars = config.files.chronpress_target_chars
-    if len(text) <= target_chars:
-        return text
-    ratio = 1.0 - (target_chars / len(text)) + 0.05
-    compression = max(0.3, min(ratio, 0.90))
-    try:
-        from tools.chronpression import chronomic_filter
-        return await asyncio.to_thread(chronomic_filter, text, compression=compression, fuzzy_strength=1.0)
-    except Exception:
-        return text

@@ -20,7 +20,7 @@ Where:
 
 The decoder is *not* a budgeter. `to_markdown_bytes` returns the whole
 document; use `decode_and_compress` (or the caller's own
-`text_ingestion_mode` block) to fit it into the context window. Compression
+`prepare_attachment_text` policy) to fit it into the context window. Compression
 reuses the chunked chronomic path so large PDFs are not fed to
 `chronomic_filter` in a single shot.
 
@@ -313,6 +313,29 @@ async def decode_and_compress(
             result["content"] = compressed
 
     return result
+
+
+async def prepare_attachment_text(
+    text: str, *, target_chars: int, use_chronpression: bool
+) -> str:
+    """Apply one shared character budget to text and decoded attachments.
+
+    Compression is lossy and its target is approximate. Never truncate its
+    output; middle truncation is exclusively the compression-disabled policy.
+    """
+    if target_chars < 3:
+        raise ValueError("Attachment text budget must allow the ... marker")
+    if len(text) <= target_chars:
+        return text
+    if use_chronpression:
+        compressed, _ = await compress_markdown(
+            text, compression=get_compression_for_target(len(text), target_chars)
+        )
+        return compressed
+    remaining = target_chars - len("...")
+    beginning = remaining // 2
+    end = remaining - beginning
+    return text[:beginning] + "..." + (text[-end:] if end else "")
 
 
 if __name__ == "__main__":

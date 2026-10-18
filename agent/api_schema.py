@@ -4,13 +4,13 @@ The public agent contract remains ``call_api(...) -> str``.  These models are
 the ground-truth representation used inside the provider adapters and for
 additive structured logging/testing.
 """
+
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
 
 ProviderName = Literal[
     "openai",
@@ -22,6 +22,7 @@ ProviderName = Literal[
     "anthropic",
     "gemini",
 ]
+PROVIDERS = get_args(ProviderName)
 
 
 class PersistableModel(BaseModel):
@@ -32,7 +33,7 @@ class PersistableModel(BaseModel):
 
 class ProviderConfig(PersistableModel):
     model_name: str
-    api_key: str | None = Field(default=None, exclude=True)
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
     api_base: str | None = None
 
 
@@ -52,6 +53,7 @@ class ReasoningConfig(PersistableModel):
     effort: str | None = None
     budget_tokens: int | None = Field(default=None, gt=0)
     capture: bool = True
+    mode: Literal["adaptive", "enabled"] | None = None
 
 
 class ProviderToolOptions(PersistableModel):
@@ -60,11 +62,65 @@ class ProviderToolOptions(PersistableModel):
 
 
 class ProviderOptions(PersistableModel):
-    """Typed common options plus a bounded provider-specific extension map."""
+    """Typed common options plus explicit provider-specific extensions."""
 
     reasoning: ReasoningConfig = Field(default_factory=ReasoningConfig)
     server_tools: ProviderToolOptions = Field(default_factory=ProviderToolOptions)
     extra_body: dict[str, Any] = Field(default_factory=dict)
+
+
+class OpenAIModelCapabilities(PersistableModel):
+    efforts: tuple[str, ...] = ()
+    sampling: Literal["always", "none-only", "never"] = "always"
+    penalties: bool = True
+    responses_only: bool = False
+    reasoning: bool = False
+
+
+class APIState(PersistableModel):
+    """Per-agent defaults; legacy flat controls delegate to validated nested models."""
+
+    api_type: ProviderName | None = None
+    api_base: str | None = None
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
+    model_name: str | None = None
+    bot_id: str = "default"
+    log_db_path: str = ""
+    sampling: SamplingConfig = Field(default_factory=SamplingConfig)
+    reasoning: ReasoningConfig = Field(default_factory=ReasoningConfig)
+
+    aliases: ClassVar[dict[str, tuple[str, str]]] = {
+        **{name: ("sampling", name) for name in SamplingConfig.model_fields},
+        "reasoning_enabled": ("reasoning", "enabled"),
+        "reasoning_effort": ("reasoning", "effort"),
+        "reasoning_budget_tokens": ("reasoning", "budget_tokens"),
+        "capture_reasoning": ("reasoning", "capture"),
+    }
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_controls(cls, value):
+        if isinstance(value, dict):
+            value = dict(value)
+            for name, (group, field) in cls.aliases.items():
+                if name in value:
+                    nested = value.get(group, {})
+                    nested = nested.model_dump() if isinstance(nested, BaseModel) else dict(nested)
+                    value[group] = {**nested, field: value.pop(name)}
+        return value
+
+    def __getattr__(self, name):
+        if name in self.aliases:
+            group, field = self.aliases[name]
+            return getattr(getattr(self, group), field)
+        return super().__getattr__(name)
+
+    def __setattr__(self, name, value):
+        if name in self.aliases:
+            group, field = self.aliases[name]
+            setattr(getattr(self, group), field, value)
+        else:
+            super().__setattr__(name, value)
 
 
 class MediaPart(PersistableModel):
@@ -111,6 +167,34 @@ class ToolResult(PersistableModel):
     is_error: bool = False
 
 
+class ProviderRequest(PersistableModel):
+    """Resolved request: execution needs no global defaults or environment reads."""
+
+    provider: ProviderName
+    config: ProviderConfig
+    user_content: str
+    system_prompt: str = ""
+    supplemental_system_context: str = ""
+    sampling: SamplingConfig = Field(default_factory=SamplingConfig)
+    options: ProviderOptions = Field(default_factory=ProviderOptions)
+    media: list[MediaPart] = Field(default_factory=list)
+    tools: list[ToolSpec] = Field(default_factory=list)
+    auto_execute_tools: bool = False
+    max_rounds: int = Field(default=4, ge=1)
+
+    @property
+    def instructions(self) -> str:
+        return "\n\n".join(filter(None, (self.system_prompt, self.supplemental_system_context)))
+
+
+class PreparedMedia(PersistableModel):
+    """Ephemeral SDK payload; raw media is never included in persistence."""
+
+    content: Any = Field(exclude=True, repr=False)
+    dimensions: list[tuple[int, int]] = Field(default_factory=list)
+    extensions: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
+
+
 class TokenUsage(PersistableModel):
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
@@ -136,7 +220,7 @@ class ProviderResponse(PersistableModel):
             return content
 
         traces = []
-        for trace in self.reasoning:
+        for trace in dict.fromkeys(self.reasoning):
             clean = (trace or "").strip()
             if clean and clean not in content:
                 traces.append(f"<think>\n{clean}\n</think>")

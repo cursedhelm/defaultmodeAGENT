@@ -552,6 +552,21 @@ class BookshelfRepository:
             ).fetchone()
         return self._progress(row)
 
+    def last_read(self, reader_id: str) -> tuple[BookRecord, BookChunk, ReadingEvent] | None:
+        """Return the latest committed section, including after a book finishes."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM reading_events WHERE reader_id=?
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""", (reader_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            book = connection.execute('SELECT * FROM books WHERE id=?', (row['book_id'],)).fetchone()
+            chunk = connection.execute('SELECT * FROM book_chunks WHERE id=?', (row['chunk_id'],)).fetchone()
+            if book is None or chunk is None:
+                return None
+            return self._book(book), self._chunk(chunk), ReadingEvent.model_validate(dict(row))
+
     def reading_events(self, reader_id: str, book_id: str | None = None) -> list[ReadingEvent]:
         query = "SELECT * FROM reading_events WHERE reader_id=?"
         args: tuple = (reader_id,)

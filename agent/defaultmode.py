@@ -66,6 +66,7 @@ class DMNProcessor:
         self.combination_threshold = dmn_config.combination_threshold
         # Memory decay settings
         self.decay_rate = dmn_config.decay_rate
+        self._decay_remainder = 0.0
         self.top_k = dmn_config.top_k
         # Retrived Memory Density Temperature Multiplier settings
         self.density_multiplier = dmn_config.density_multiplier
@@ -80,7 +81,7 @@ class DMNProcessor:
         self.chron_compression_max = dmn_config.chron_compression_max
         # Search similarity settings
         self.similarity_threshold = dmn_config.similarity_threshold
-        # Neighbour thinning probability bounds
+        # Legacy configuration retained for compatibility; decay_rate controls thinning.
         self.thin_p_min = dmn_config.thin_p_min
         self.thin_p_max = dmn_config.thin_p_max
         # Store modes from config
@@ -355,7 +356,7 @@ class DMNProcessor:
             score_by_mid = {}
             top_memories = [(seed_memory, seed_memory_id)]
             with self.memory_index._mut:
-                for memory, s in similar_memories[1:]:
+                for memory, s in similar_memories:
                     try:
                         mid = self.memory_index.memories.index(memory)
                     except ValueError:
@@ -515,74 +516,16 @@ class DMNProcessor:
             # Store memory without metadata
             await self.memory_index.add_memory_async(user_id, thought_memory)
 
-            # Probabilistic seed decay: each term entry removed with p=decay_rate.
-            # Expected visits to full disconnection ≈ ln(terms)/decay_rate (geometric survival).
-            # decay_rate=1.0 reproduces old single-visit behaviour; default ~0.25 gives gradual wear.
-            # Validate the carried seed_mid is still pointing at the right text (fix 6).
-            if (seed_mid is not None and
-                    seed_mid < len(self.memory_index.memories) and
-                    self.memory_index.memories[seed_mid] == seed_memory):
-                decayed = 0
-                with self.memory_index._mut:
-                    for term in list(self.memory_index.inverted_index.keys()):
-                        pl = self.memory_index.inverted_index[term]
-                        if seed_mid not in pl:
-                            continue
-                        if random.random() >= self.decay_rate:
-                            continue
-                        new_pl = list(pl)
-                        new_pl.remove(seed_mid)
-                        decayed += 1
-                        if new_pl:
-                            self.memory_index.inverted_index[term] = new_pl
-                        else:
-                            del self.memory_index.inverted_index[term]
-                self.memory_index._saver.request()
-                self.logger.info(f"dmn.seed_decay mid={seed_mid} p={self.decay_rate} terms_decayed={decayed}")
-            else:
-                self.logger.info(f"dmn.seed_decay skipped: mid={seed_mid} stale or missing")
-
-            # Similarity-graded neighbour thinning: close neighbours (high s) are thinned
-            # harder because their gist was just captured in the distillation child.
-            # Distant neighbours contributed novelty — their shared terms are the only bridge
-            # keeping them reachable, so we thin much more gently.
-            # p(remove one term entry) = thin_p_min + (thin_p_max - thin_p_min) * s
-            # Removal is tf-1 (single list.remove), never wholesale.
+            # Spend decay_rate of the encountered overlap weight, without seed wear
+            # or per-term random draws. Unique neighbour associations remain intact.
             if 'memory_update_state' in locals():
-                state = memory_update_state
-                pmin = self.thin_p_min; pmax = self.thin_p_max
-                thinned = {}
-                with self.memory_index._mut:
-                    for memory, memory_id in state['top_memories'][1:]:
-                        # Stale-mid guard (fix 6): skip if index shifted under us
-                        if (memory_id >= len(self.memory_index.memories) or
-                                self.memory_index.memories[memory_id] != memory):
-                            continue
-                        s = state['score_by_mid'].get(memory_id, 0.0)
-                        p = pmin + (pmax - pmin) * max(0.0, min(1.0, s))
-                        shared = state['memory_terms_map'][memory_id] & state['overlapping_terms']
-                        removed = []
-                        for term in shared:
-                            if random.random() >= p:
-                                continue
-                            pl = self.memory_index.inverted_index.get(term)
-                            if not pl or memory_id not in pl:
-                                continue
-                            new_pl = list(pl)
-                            new_pl.remove(memory_id)
-                            removed.append(term)
-                            if new_pl:
-                                self.memory_index.inverted_index[term] = new_pl
-                            else:
-                                del self.memory_index.inverted_index[term]
-                        if removed:
-                            thinned[memory_id] = {'score': round(s, 3), 'p': round(p, 3), 'terms': removed}
+                thinned = self._thin_overlapping_associations(memory_update_state)
                 if thinned:
                     self.memory_index._saver.request()
                     self.logger.info(f"dmn.thin neighbours={len(thinned)}")
                     self.logger.log({'event': 'dmn_neighbour_thinning', 'timestamp': datetime.now().isoformat(), 'thinned': {str(k): v for k, v in thinned.items()}})
 
-            # Add cleanup here after new memory addition and weight updates
+            # Evict only after the generated thought and overlap thinning.
             self._cleanup_disconnected_memories()
             # Log successful thought generation
             self.logger.log({
@@ -610,6 +553,53 @@ class DMNProcessor:
                 'error': str(e)
             })
 
+    def _thin_overlapping_associations(self, state):
+        """Remove a deterministic fraction of surviving neighbour overlap postings."""
+        rate = max(0.0, min(1.0, self.decay_rate))
+        if rate == 0.0:
+            return {}
+        thinned = {}
+        with self.memory_index._mut:
+            associations = []
+            for memory, mid in state['top_memories'][1:]:
+                # IDs may shift while thought generation awaits the API.
+                if (mid >= len(self.memory_index.memories) or
+                        self.memory_index.memories[mid] != memory):
+                    continue
+                score = state['score_by_mid'].get(mid, 0.0)
+                shared = state['memory_terms_map'][mid] & state['overlapping_terms']
+                for term in shared:
+                    weight = self.memory_index.inverted_index.get(term, []).count(mid)
+                    if weight:
+                        associations.append((weight, score, term, mid))
+            if not associations:
+                return {}
+            total_weight = sum(weight for weight, _, _, _ in associations)
+            energy = rate * total_weight + self._decay_remainder
+            budget = min(total_weight, int(energy + 1e-12))
+            self._decay_remainder = max(0.0, energy - budget)
+            # Densest term-memory associations first; overlap score breaks ties.
+            associations.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+            for weight, score, term, mid in associations:
+                if budget == 0:
+                    break
+                count = min(weight, budget)
+                postings = list(self.memory_index.inverted_index[term])
+                for _ in range(count):
+                    postings.remove(mid)
+                if postings:
+                    self.memory_index.inverted_index[term] = postings
+                else:
+                    del self.memory_index.inverted_index[term]
+                budget -= count
+                entry = thinned.setdefault(mid, {
+                    'score': round(score, 3), 'decay_rate': rate,
+                    'postings_removed': 0, 'terms': [],
+                })
+                entry['postings_removed'] += count
+                entry['terms'].append(term)
+        return thinned
+
     def _cleanup_disconnected_memories(self):
         with self.memory_index._mut:
             connected=set()
@@ -618,10 +608,19 @@ class DMNProcessor:
             if not disc:return
             texts=[self.memory_index.memories[i] for i in disc]
             owners={}
+            owner_ids={mid:[] for mid in disc}
             for uid,mems in self.memory_index.user_memories.items():
                 for mid in mems:
-                    if mid in connected:continue
+                    if mid not in owner_ids:continue
                     owners.setdefault(mid,uid)
+                    owner_ids[mid].append(uid)
+            try:
+                self.memory_index.archive_shadow_memories([
+                    (self.memory_index.memories[mid], owner_ids[mid]) for mid in disc
+                ])
+            except Exception as e:
+                self.logger.error(f"dmn.cleanup shadow archive failed; retaining {len(disc)} memories: {e!r}")
+                return
             for i in disc:self.memory_index.memories[i]=None
             self.memory_index._compact()
         self.memory_index._saver.request()

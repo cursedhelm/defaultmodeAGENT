@@ -191,24 +191,62 @@ class UserMemoryIndex:
         with self._mut:
             self._check_and_reload()
             return self._theme_revision
-    def clean_text(self,text):
+    def clean_text(self,text,*,learned_stops=True):
         text=text.replace("<|endoftext|>","").replace("<|im_start|>","").replace("<|im_end|>","").lower()
         text=text.translate(str.maketrans(string.punctuation,' '*len(string.punctuation)))
         out=[]
         for w in text.split():
-            if not w or w in self.stopwords or w in self._global_stops:continue
+            if not w or w in self.stopwords or (learned_stops and w in self._global_stops):continue
             # Drop short pure-digit noise; keep 4-digit tokens (years) and alphanumeric mixed
             if w.isdigit() and len(w)!=4:continue
             out.append(w)
         return ' '.join(out)
+    def archive_shadow_memories(self, records):
+        """Persist (text, owner IDs) batches without retaining a live shadow index.
+
+        Called before active eviction. Failure propagates so cleanup can retry
+        without deleting the source texts. Shadow IDs belong only to this file.
+        """
+        if not records:
+            return
+        with self._mut:
+            path = os.path.join(self.cache_dir, 'shadow_memory_cache.pkl')
+            if os.path.exists(path):
+                with open(path, 'rb') as f:
+                    state = pickle.load(f)
+            else:
+                state = {'memories': [], 'user_memories': {}, 'inverted_index': {}}
+            memories = state['memories']
+            users = state['user_memories']
+            for text, owner_ids in records:
+                mid = len(memories)
+                memories.append(text)
+                for uid in dict.fromkeys(owner_ids):
+                    users.setdefault(uid, []).append(mid)
+            # Reconstruct shadow associations from texts, not exhausted active
+            # postings or the active collection's learned stopword distribution.
+            postings = defaultdict(list)
+            for mid, text in enumerate(memories):
+                for term in self.clean_text(text, learned_stops=False).split():
+                    postings[term].append(mid)
+            state = {'memories': memories, 'user_memories': users,
+                     'inverted_index': dict(postings)}
+            os.makedirs(self.cache_dir, exist_ok=True)
+            tmp = path + '.tmp'
+            with open(tmp, 'wb') as f:
+                pickle.dump(state, f, protocol=5)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            self.logger.info(f"mem.shadow archived={len(records)} total={len(memories)}")
     def _on_save_complete(self,path):
         try: self._cache_mtime=os.path.getmtime(path)
         except OSError: pass
 
     def _relearn_stops(self, user_id=None):
-        """Derive stopwords from the current index DF distributions.
+        """Derive stopwords from the current index distributions.
 
-        Global stops: words present in ≥_GLOBAL_STOP_THRESHOLD of all memories.
+        Global stops: posting mass ≥_GLOBAL_STOP_THRESHOLD times active memories.
         User stops:   words present in ≥_USER_STOP_THRESHOLD of a specific
                       user's memories (or all users when user_id is None).
         Both are transient — never persisted; recomputed from the index on load.
@@ -223,18 +261,40 @@ class UserMemoryIndex:
             }
 
         targets = [user_id] if user_id else list(self.user_memories.keys())
+        user_sets = {}
+        cutoffs = {}
         for uid in targets:
             umids  = self.user_memories.get(uid, [])
             u_total = len(umids)
             if u_total < _MIN_USER_MEMORIES:
                 self._user_stops.pop(uid, None)
                 continue
-            uid_set  = set(umids)
-            cutoff_u = u_total * _USER_STOP_THRESHOLD
+            user_sets[uid] = set(umids)
+            cutoffs[uid] = u_total * _USER_STOP_THRESHOLD
+
+        if not user_sets:
+            return
+        if len(user_sets) == 1:
+            # Keep the cheap set-intersection path for per-user insert refreshes.
+            uid, uid_set = next(iter(user_sets.items()))
             self._user_stops[uid] = {
                 w for w, ids in self.inverted_index.items()
-                if len(set(ids) & uid_set) >= cutoff_u
+                if len(set(ids) & uid_set) >= cutoffs[uid]
             }
+            return
+
+        owners = defaultdict(list)
+        for uid, mids in user_sets.items():
+            self._user_stops[uid] = set()
+            for mid in mids:
+                owners[mid].append(uid)
+        # Construct each term's distinct-memory set once, rather than once per
+        # owner. Repeated postings still count toward the global rule above.
+        for word, ids in self.inverted_index.items():
+            counts = Counter(uid for mid in set(ids) for uid in owners.get(mid, ()))
+            for uid, count in counts.items():
+                if count >= cutoffs[uid]:
+                    self._user_stops[uid].add(word)
 
     def _check_and_reload(self):
         """Reload from disk if another process has updated the cache. Must be called with self._mut held."""

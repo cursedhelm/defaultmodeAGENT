@@ -72,11 +72,24 @@ class ReadingEvent(BookshelfModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class LastRead(BookshelfModel):
+    book_id: str
+    title: str
+    author: str | None = None
+    locator: str
+    chunk_number: int = Field(ge=1)
+    chunk_count: int = Field(ge=1)
+    read_at: str
+    excerpt: str
+    reflection: str
+
+
 class BookshelfStatus(BookshelfModel):
     reader_id: str
     current_book: BookRecord | None = None
     progress: ReadingProgress | None = None
     current_locator: str | None = None
+    last_read: LastRead | None = None
     percent_complete: float = Field(default=0.0, ge=0.0, le=100.0)
     available_books: int = Field(default=0, ge=0)
     pending_books: int = Field(default=0, ge=0)

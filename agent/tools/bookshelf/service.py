@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 from pathlib import Path
 from typing import Any
 from embedding_service import EmbeddingService, resolve_profile
@@ -15,7 +16,8 @@ from .converter import (
     refresh_epub_chunks,
 )
 from .index import bm25_rank, hybrid_rank
-from .models import BookRecord, BookshelfStatus, ReadingEvent
+from .formatting import truncate_at_boundary
+from .models import BookRecord, BookshelfStatus, LastRead, ReadingEvent
 from .repository import BookshelfRepository
 
 
@@ -316,6 +318,14 @@ class BookshelfService:
     async def commit(self, event: ReadingEvent, next_ordinal: int, chunk_count: int) -> None:
         await asyncio.to_thread(self.repository.commit_reading, event, next_ordinal, chunk_count)
 
+    @staticmethod
+    def _reading_excerpt(text: str, max_words: int = 150) -> str:
+        # Prefer the last prose paragraph over trailing headings or image links.
+        paragraphs = [part.strip() for part in re.split(r'\n\s*\n', text) if part.strip()]
+        prose = [part for part in paragraphs if not part.startswith(('#', '![', '<!--', '```', '|'))]
+        paragraph = (prose or paragraphs or [''])[-1]
+        return truncate_at_boundary(paragraph, max_words)
+
     async def status(self, reader_id: str) -> BookshelfStatus:
         books = await asyncio.to_thread(self.repository.books)
         book, progress = await self.current(reader_id)
@@ -324,9 +334,20 @@ class BookshelfService:
         if book and progress:
             chunk = await asyncio.to_thread(self.repository.get_chunk, book.id, progress.next_ordinal)
             percent = min(100.0, 100.0 * progress.next_ordinal / max(1, book.chunk_count))
+        last_read = None
+        last = await asyncio.to_thread(self.repository.last_read, reader_id)
+        if last:
+            last_book, last_chunk, event = last
+            last_read = LastRead(
+                book_id=last_book.id, title=last_book.title, author=last_book.author,
+                locator=last_chunk.locator, chunk_number=last_chunk.ordinal + 1,
+                chunk_count=last_book.chunk_count, read_at=event.raw_timestamp,
+                excerpt=self._reading_excerpt(last_chunk.text), reflection=event.reflection,
+            )
         return BookshelfStatus(
             reader_id=reader_id, current_book=book, progress=progress,
             current_locator=chunk.locator if chunk else None, percent_complete=percent,
+            last_read=last_read,
             available_books=sum(1 for value in books if value.status == "ready"),
             pending_books=sum(1 for value in books if value.status in {"pending", "processing"}),
             failed_books=sum(1 for value in books if value.status == "failed"),

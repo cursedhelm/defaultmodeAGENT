@@ -47,10 +47,8 @@ class FileConfig(BaseModel):
     })
 
     # single source of truth
-    text_ingestion_mode: str = Field(default="hybrid")
-    truncate_length: int = Field(default=8000)
-    chronpress_threshold: int = Field(default=16000)
-    chronpress_target_chars: int = Field(default=8000)
+    use_chronpression: bool = Field(default=True, description="Compress attachment text over budget; when disabled, replace the middle with ...")
+    chronpress_target_chars: int = Field(default=8000, ge=3)
     audio_max_seconds: int = Field(default=30)
     video_max_seconds: int = Field(default=60)
     video_frame_rate: int = Field(default=1)

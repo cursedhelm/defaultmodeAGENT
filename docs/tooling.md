@@ -177,17 +177,23 @@ Returns a dict:
 ### Token Discipline
 
 * Decoding is **not** budgeting. `decode_bytes` returns the whole document.
-* `decode_and_compress` chronpresses only above `chronpress_threshold`, targeting `chronpress_target_chars`.
+* Attachment ingestion uses `files.chronpress_target_chars` (default 8,000 characters) as its only budget. Text within budget passes through unchanged.
+* With `files.use_chronpression=true` (default), text above budget is chronpressed. The target is approximate; compression output is never additionally truncated.
+* With `files.use_chronpression=false`, text above budget retains its beginning and end, replacing the middle with `...` within the same character budget. This applies equally to plain text and decoded documents.
+* Mixed-media prompts and attachment reflection reuse that prepared text without additional cuts. `text_ingestion_mode`, `truncate_length`, and `chronpress_threshold` have been removed; update existing attachment overrides to the two settings above. The DMN compression flag is independent.
 * Compression is **chunked** (split on blank lines so Markdown tables/lists stay intact) — large PDFs never hit `chronomic_filter` in a single shot.
 
 ### Primitives
 
 ```python
-from tools.anyDOCER import decode_and_compress, is_document
+from tools.anyDOCER import decode_bytes, is_document, prepare_attachment_text
 
 if is_document(att.filename, att.content_type):      # routing gate
-    doc = await decode_and_compress(data, att.filename,
-                                    threshold_chars=16000, target_chars=8000)
+    doc = await decode_bytes(data, att.filename)
+    if doc["content_type"] != "none":
+        content = await prepare_attachment_text(
+            doc["content"], target_chars=config.files.chronpress_target_chars,
+            use_chronpression=config.files.use_chronpression)
 ```
 
 CLI: `python -m tools.anyDOCER -i report.pdf -c -v`
