@@ -13,6 +13,7 @@
 # virtual environment folders
 .venv/
 
+
 # cache folder and archive folders
 cache/
 archive/
@@ -91,3 +92,13 @@ tests/test_shadow_memory.py
 tests/test_stopword_relearning.py
 tests/test_tui_embeddings.py
 tests/test_api_provider_contracts.py
+.venv/
+
+# Configuration source regression tests
+!tests/
+!tests/test_config_sources.py
+tests/test_api_provider_contracts.py
+tests/test_config_sources.py
+tests/test_tui_chatrooms.py
+tests/test_api_provider_contracts.py
+tests/test_tui_chatrooms.py

@@ -552,19 +552,19 @@ def setup_bot(prompt_path=None, bot_id=None):
     try:
         if bot_id:
             github_token = os.getenv(f'GITHUB_TOKEN_{bot_id.upper()}')
-            github_repo_name = os.getenv(f'GITHUB_REPO_{bot_id.upper()}')
+            github_repo_name = config.api.github_repo
             bot.logger.info(f"Attempting GitHub init with token env: GITHUB_TOKEN_{bot_id.upper()}")
         else:
             github_token = os.getenv('GITHUB_TOKEN')
-            github_repo_name = os.getenv('GITHUB_REPO')
+            github_repo_name = config.api.github_repo
             bot.logger.info("Attempting GitHub init with default token env")
 
         if not github_token or not github_repo_name:
             bot.github_enabled = False
             github_repo = None
-            bot.logger.warning(f"GitHub credentials not found for bot {bot_id or 'default'}. Required env vars: " + 
+            bot.logger.warning(f"GitHub credentials not found for bot {bot_id or 'default'}. Required token and api.github_repo: " +
                           f"GITHUB_TOKEN_{bot_id.upper() if bot_id else ''}, " +
-                          f"GITHUB_REPO_{bot_id.upper() if bot_id else ''}")
+                          "api.github_repo")
         else:
             github_repo = GitHubRepo(github_token, github_repo_name)
             github_repo.repo.get_contents('/')

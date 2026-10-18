@@ -21,7 +21,7 @@ def test_agent_config_snapshot_accepts_absent_optional_settings(tmp_path, monkey
     from pydantic import ValidationError
 
     defaults = BotConfig()
-    for field in ('discord_token', 'github_token', 'github_repo', 'notion_api_key', 'ollama_model'):
+    for field in ('discord_token', 'github_token', 'github_repo', 'notion_api_key'):
         setattr(defaults.api, field, None)
     defaults.discord.channel_id = defaults.discord.slash_guild_id = None
     defaults.dmn.dmn_api_type = defaults.dmn.dmn_model = None
@@ -37,8 +37,8 @@ def test_agent_config_snapshot_accepts_absent_optional_settings(tmp_path, monkey
     assert a.dmn.dmn_model == 'local-model'
     assert b.dmn.dmn_model is None
     assert a.api.notion_api_key is None
-    a.api.ollama_model = 'another-model'
-    assert defaults.api.ollama_model is None
+    a.providers.ollama.model_name = 'another-model'
+    assert defaults.providers.ollama.model_name != 'another-model'
     overrides.write_text(json.dumps({'dmn': {'dmn_model': 123}}))
     with pytest.raises(ValidationError):
         bot_config.config_for_agent('A')

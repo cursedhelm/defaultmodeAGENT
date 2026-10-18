@@ -5,6 +5,7 @@ from typing import ClassVar, Set, Dict, Literal
 from logger import BotLogger
 from datetime import datetime, timedelta
 import discord
+from api_schema import PersistableModel, SamplingConfig, ProviderOptions
 
 # Force reload of .env file
 if os.path.exists('.env'):
@@ -15,7 +16,7 @@ class LogConfig(BaseModel):
     base_log_dir: str = Field(default="cache")
     jsonl_pattern: str = Field(default="bot_log_{bot_id}.jsonl")
     db_pattern: str = Field(default="bot_log_{bot_id}.db")
-    log_level: str = Field(default=os.getenv('LOGLEVEL', 'INFO'))
+    log_level: str = Field(default='INFO')
     log_format: str = Field(default='%(asctime)s - %(levelname)s - %(message)s')
 
     enable_console: bool = Field(default=True, description="Enable console logging")
@@ -24,13 +25,39 @@ class LogConfig(BaseModel):
 
 
 class APIConfig(BaseModel):
-    """API authentication and endpoint configurations"""
-    discord_token: str | None = Field(default=os.getenv('DISCORD_TOKEN'))
-    github_token: str | None = Field(default=os.getenv('GITHUB_TOKEN'))
-    github_repo: str | None = Field(default=os.getenv('GITHUB_REPO'))
-    notion_api_key: str | None = Field(default=os.getenv('NOTION_API_KEY'))
-    ollama_api_base: str = Field(default=os.getenv('OLLAMA_API_BASE', 'http://localhost:11434'))
-    ollama_model: str | None = Field(default=os.getenv('OLLAMA_MODEL'))
+    """Credential references and default GitHub repository selection."""
+    discord_token: str | None = Field(default_factory=lambda: os.getenv('DISCORD_TOKEN'))
+    github_token: str | None = Field(default_factory=lambda: os.getenv('GITHUB_TOKEN'))
+    github_repo: str | None = Field(default='EveryOneIsGross/scratchTHOUGHTS')
+    notion_api_key: str | None = Field(default_factory=lambda: os.getenv('NOTION_API_KEY'))
+
+
+class ProviderSettings(PersistableModel):
+    """Non-secret provider defaults; API keys are resolved only at the boundary."""
+    model_name: str
+    api_base: str | None = None
+    require_auth: bool = False
+    embedding_model: str | None = None
+    embedding_api_base: str | None = None
+    sampling: SamplingConfig = Field(default_factory=SamplingConfig)
+    options: ProviderOptions = Field(default_factory=ProviderOptions)
+
+
+class ProvidersConfig(PersistableModel):
+    openai: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='gpt-4.1-mini', embedding_model='text-embedding-3-small'))
+    anthropic: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='claude-haiku-4-5'))
+    gemini: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='gemini-3-flash-preview', embedding_model='gemini-embedding-001'))
+    openrouter: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='moonshotai/kimi-k2:free', api_base='https://openrouter.ai/api/v1', embedding_model='openai/text-embedding-3-small'))
+    ollama: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='gemma4:12b', api_base='http://localhost:11434', embedding_model='all-minilm:latest'))
+    llama_server: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL', api_base='http://127.0.0.1:8888'))
+    vllm: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='google/gemma-3-4b-it', api_base='http://localhost:4000'))
+    unsloth: ProviderSettings = Field(default_factory=lambda: ProviderSettings(model_name='gemma-4-26B-A4B-it-GGUF', api_base='http://localhost:8888', options=ProviderOptions(reasoning={'enabled': True})))
+
+    def for_provider(self, name: str) -> ProviderSettings:
+        field = name.replace('-', '_')
+        if field not in type(self).model_fields:
+            raise ValueError(f'Unsupported API type: {name}')
+        return getattr(self, field)
 
 
 class FileConfig(BaseModel):
@@ -85,8 +112,8 @@ class PersonaConfig(BaseModel):
 
 class SystemConfig(BaseModel):
     """System-wide configuration"""
-    poll_interval: int = Field(default=int(os.getenv('POLL_INTERVAL', 120)))
-    tick_rate: int = Field(default=int(os.getenv('GLOBAL_TICK_RATE', '800')), ge=1)
+    poll_interval: int = Field(default=120)
+    tick_rate: int = Field(default=800, ge=1)
 
 class AttentionConfig(BaseModel):
     """Attention mechanism configuration"""
@@ -189,27 +216,27 @@ class DMNConfig(BaseModel):
 
 class SpikeConfig(BaseModel):
     """Spike processor configuration - handles orphaned memory outreach"""
-    enabled: bool = Field(default=os.getenv('SPIKE_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    database_filename: str = Field(default=os.getenv('SPIKE_DATABASE', 'spike.sqlite3'), min_length=1)
-    context_n: int = Field(default=int(os.getenv('SPIKE_CONTEXT_MESSAGES', '50')), ge=1, description="Initial message count to compress per surface")
-    max_expansion: int = Field(default=int(os.getenv('SPIKE_MAX_EXPANSION', '150')), ge=1, description="Maximum message count for tie-breaking expansion")
-    expansion_step: int = Field(default=int(os.getenv('SPIKE_EXPANSION_STEP', '25')), ge=1, description="Step size when expanding context for ties")
-    match_threshold: float = Field(default=float(os.getenv('SPIKE_MATCH_THRESHOLD', '0.35')), ge=0, le=1, description="Minimum score for surface to be viable")
-    compression_ratio: float = Field(default=float(os.getenv('SPIKE_COMPRESSION_RATIO', '0.6')), ge=0, le=1, description="Chronpression ratio for surface context")
-    cooldown_seconds: int = Field(default=int(os.getenv('SPIKE_COOLDOWN_SECONDS', '120')), ge=0, description="Minimum seconds between outward messages")
-    max_surfaces: int = Field(default=int(os.getenv('SPIKE_MAX_SURFACES', '8')), ge=1, description="Maximum recent surfaces to consider")
-    recency_window_hours: int = Field(default=int(os.getenv('SPIKE_RECENCY_HOURS', '512')), ge=1, description="Hours to look back for engaged surfaces")
-    memory_k: int = Field(default=int(os.getenv('SPIKE_MEMORY_K', '12')), ge=1, description="Number of memories to retrieve for context")
-    memory_truncation: int = Field(default=int(os.getenv('SPIKE_MEMORY_TRUNCATION', '512')), ge=32, description="Max tokens per memory in context")
-    theme_weight: float = Field(default=float(os.getenv('SPIKE_THEME_WEIGHT', '0.3')), ge=0, le=1, description="Weight for theme resonance in scoring (0-1)")
-    max_tool_actions: int = Field(default=int(os.getenv('SPIKE_MAX_TOOL_ACTIONS', '3')), ge=1, le=8, description="Maximum local tool calls in one SEEKING episode")
-    max_attempts_per_memory: int = Field(default=int(os.getenv('SPIKE_MAX_ATTEMPTS_PER_MEMORY', '1')), ge=1, le=10, description="Maximum completed SEEKING episodes for one source memory")
-    decision_temperature: float = Field(default=float(os.getenv('SPIKE_DECISION_TEMPERATURE', '0.5')), ge=0, le=2)
-    allow_channel_outreach: bool = Field(default=os.getenv('SPIKE_ALLOW_CHANNELS', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    allow_direct_messages: bool = Field(default=os.getenv('SPIKE_ALLOW_DMS', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    allow_agent_tools: bool = Field(default=os.getenv('SPIKE_ALLOW_TOOLS', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    allow_memory_search: bool = Field(default=os.getenv('SPIKE_ALLOW_MEMORY_SEARCH', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    release_on_silence: bool = Field(default=os.getenv('SPIKE_RELEASE_ON_SILENCE', 'true').lower() in ('1', 'true', 'yes', 'on'))
+    enabled: bool = Field(default=True)
+    database_filename: str = Field(default='spike.sqlite3', min_length=1)
+    context_n: int = Field(default=50, ge=1, description='Initial message count to compress per surface')
+    max_expansion: int = Field(default=150, ge=1, description='Maximum message count for tie-breaking expansion')
+    expansion_step: int = Field(default=25, ge=1, description='Step size when expanding context for ties')
+    match_threshold: float = Field(default=0.35, ge=0, le=1, description='Minimum score for surface to be viable')
+    compression_ratio: float = Field(default=0.6, ge=0, le=1, description='Chronpression ratio for surface context')
+    cooldown_seconds: int = Field(default=120, ge=0, description='Minimum seconds between outward messages')
+    max_surfaces: int = Field(default=8, ge=1, description='Maximum recent surfaces to consider')
+    recency_window_hours: int = Field(default=512, ge=1, description='Hours to look back for engaged surfaces')
+    memory_k: int = Field(default=12, ge=1, description='Number of memories to retrieve for context')
+    memory_truncation: int = Field(default=512, ge=32, description='Max tokens per memory in context')
+    theme_weight: float = Field(default=0.3, ge=0, le=1, description='Weight for theme resonance in scoring (0-1)')
+    max_tool_actions: int = Field(default=3, ge=1, le=8, description='Maximum local tool calls in one SEEKING episode')
+    max_attempts_per_memory: int = Field(default=1, ge=1, le=10, description='Maximum completed SEEKING episodes for one source memory')
+    decision_temperature: float = Field(default=0.5, ge=0, le=2)
+    allow_channel_outreach: bool = Field(default=True)
+    allow_direct_messages: bool = Field(default=True)
+    allow_agent_tools: bool = Field(default=True)
+    allow_memory_search: bool = Field(default=True)
+    release_on_silence: bool = Field(default=True)
 
 class EmbeddingConfig(BaseModel):
     """Pydantic model for embedding configuration."""
@@ -237,68 +264,63 @@ class HippocampusConfig(BaseModel):
 
 class TodoConfig(BaseModel):
     """Shared todo service, ranking, and migration configuration."""
-    enabled: bool = Field(default=os.getenv('TODO_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    database_path: str = Field(default=os.getenv('TODO_DATABASE_PATH', 'cache/shared/todos.sqlite3'), min_length=1)
-    max_items: int = Field(default=int(os.getenv('TODO_MAX_ITEMS', '5')), ge=1, le=100)
-    embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default=os.getenv('TODO_EMBED_PROVIDER', 'ollama'))
-    embedding_model: str = Field(default=os.getenv('TODO_EMBED_MODEL', 'all-minilm:latest'), min_length=1)
+    enabled: bool = Field(default=True)
+    database_path: str = Field(default='cache/shared/todos.sqlite3', min_length=1)
+    max_items: int = Field(default=5, ge=1, le=100)
+    embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default='ollama')
+    embedding_model: str = Field(default='all-minilm:latest', min_length=1)
     embedding_api_base: str | None = None
     embedding_revision: str | None = None
     embedding_profile_explicit: bool = False
-    max_embed_tokens: int = Field(default=int(os.getenv('TODO_MAX_EMBED_TOKENS', '256')), ge=8)
-    semantic_remove_threshold: float = Field(default=float(os.getenv('TODO_REMOVE_THRESHOLD', '0.55')), ge=-1.0, le=1.0)
-    semantic_ambiguity_margin: float = Field(default=float(os.getenv('TODO_AMBIGUITY_MARGIN', '0.05')), ge=0.0, le=2.0)
-    import_directory: str | None = Field(default=os.getenv('TODO_IMPORT_DIRECTORY') or None)
+    max_embed_tokens: int = Field(default=256, ge=8)
+    semantic_remove_threshold: float = Field(default=0.55, ge=-1.0, le=1.0)
+    semantic_ambiguity_margin: float = Field(default=0.05, ge=0.0, le=2.0)
+    import_directory: str | None = Field(default=None)
 
 
 class BookshelfConfig(BaseModel):
     """Per-agent document store and hybrid chunk index configuration."""
-    enabled: bool = Field(default=os.getenv('BOOKSHELF_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    database_filename: str = Field(default=os.getenv('BOOKSHELF_DATABASE', 'bookshelf.sqlite3'), min_length=1)
-    max_file_bytes: int = Field(default=int(os.getenv('BOOKSHELF_MAX_FILE_BYTES', str(100 * 1024 * 1024))), ge=1024)
-    chunk_target_tokens: int = Field(default=int(os.getenv('BOOKSHELF_CHUNK_TOKENS', '1200')), ge=1024)
-    embedding_passage_tokens: int = Field(default=int(os.getenv('BOOKSHELF_EMBED_PASSAGE_TOKENS', '384')), ge=32,
-        description="Small embedding passages within full reading chunks")
-    embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default=os.getenv('BOOKSHELF_EMBED_PROVIDER', 'ollama'))
-    embedding_model: str = Field(default=os.getenv('BOOKSHELF_EMBED_MODEL', 'all-minilm:latest'), min_length=1)
+    enabled: bool = Field(default=True)
+    database_filename: str = Field(default='bookshelf.sqlite3', min_length=1)
+    max_file_bytes: int = Field(default=104857600, ge=1024)
+    chunk_target_tokens: int = Field(default=1200, ge=1024)
+    embedding_passage_tokens: int = Field(default=384, ge=32, description='Small embedding passages within full reading chunks')
+    embedding_provider: Literal['openai', 'openrouter', 'ollama', 'llama-server', 'vllm', 'unsloth', 'gemini'] = Field(default='ollama')
+    embedding_model: str = Field(default='all-minilm:latest', min_length=1)
     embedding_api_base: str | None = None
     embedding_revision: str | None = None
-    max_embed_tokens: int = Field(default=int(os.getenv('BOOKSHELF_MAX_EMBED_TOKENS', '1200')), ge=8)
-    embedding_batch_size: int = Field(default=int(os.getenv('BOOKSHELF_EMBED_BATCH_SIZE', '16')), ge=1, le=512)
-    ingestion_stale_seconds: int = Field(default=int(os.getenv('BOOKSHELF_INGESTION_STALE_SECONDS', '3600')), ge=60)
-    hybrid_blend: float = Field(default=float(os.getenv('BOOKSHELF_HYBRID_BLEND', '0.45')), ge=0.0, le=1.0)
-    candidate_pool: int = Field(default=int(os.getenv('BOOKSHELF_CANDIDATE_POOL', '64')), ge=1)
-    semantic_scan_limit: int = Field(default=int(os.getenv('BOOKSHELF_SEMANTIC_SCAN_LIMIT', '5000')), ge=1)
+    max_embed_tokens: int = Field(default=1200, ge=8)
+    embedding_batch_size: int = Field(default=16, ge=1, le=512)
+    ingestion_stale_seconds: int = Field(default=3600, ge=60)
+    hybrid_blend: float = Field(default=0.45, ge=0.0, le=1.0)
+    candidate_pool: int = Field(default=64, ge=1)
+    semantic_scan_limit: int = Field(default=5000, ge=1)
     embedding_search_max_chunks: int = Field(default=8, ge=1, description="Maximum missing parent chunks warmed by a foreground search")
-    max_media_per_chunk: int = Field(default=int(os.getenv('BOOKSHELF_MAX_MEDIA_PER_CHUNK', '4')), ge=0, le=32)
+    max_media_per_chunk: int = Field(default=4, ge=0, le=32)
 
 
 class ReadingConfig(BaseModel):
     """Background READER loop, independently routable from chat and DMN."""
-    enabled: bool = Field(default=os.getenv('READER_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    tick_rate: int | None = Field(
-        default=(int(os.environ['READER_TICK_RATE']) if os.getenv('READER_TICK_RATE') else None),
-        ge=1,
-        description="Optional READER-specific override; otherwise use system.tick_rate.",
-    )
-    reader_api_type: str | None = Field(default=os.getenv('READER_API_TYPE') or None)
-    reader_model: str | None = Field(default=os.getenv('READER_MODEL') or None)
-    temperature: float = Field(default=float(os.getenv('READER_TEMPERATURE', '0.7')), ge=0.0, le=2.0)
-    memory_candidates: int = Field(default=int(os.getenv('READER_MEMORY_CANDIDATES', '32')), ge=1)
-    memory_limit: int = Field(default=int(os.getenv('READER_MEMORY_LIMIT', '12')), ge=1)
-    prior_limit: int = Field(default=int(os.getenv('READER_PRIOR_LIMIT', '8')), ge=0)
-    memory_truncation: int = Field(default=int(os.getenv('READER_MEMORY_TRUNCATION', '256')), ge=16)
-    prompt_context_tokens: int = Field(default=int(os.getenv('READER_CONTEXT_TOKENS', '6000')), ge=256)
-    selection_limit: int = Field(default=int(os.getenv('READER_SELECTION_LIMIT', '5')), ge=1, le=25)
-    prior_scope: Literal['global', 'agent'] = Field(default=os.getenv('READER_PRIOR_SCOPE', 'global'))
+    enabled: bool = Field(default=True)
+    tick_rate: int | None = Field(default=None, ge=1, description='Optional READER-specific override; otherwise use system.tick_rate.')
+    reader_api_type: str | None = Field(default=None)
+    reader_model: str | None = Field(default=None)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    memory_candidates: int = Field(default=32, ge=1)
+    memory_limit: int = Field(default=12, ge=1)
+    prior_limit: int = Field(default=8, ge=0)
+    memory_truncation: int = Field(default=256, ge=16)
+    prompt_context_tokens: int = Field(default=6000, ge=256)
+    selection_limit: int = Field(default=5, ge=1, le=25)
+    prior_scope: Literal['global', 'agent'] = Field(default='global')
 
 class DiscordConfig(BaseModel):
     """Discord-specific configuration"""
-    channel_id: str | None = Field(default=os.getenv('DISCORD_CHANNEL_ID'))
+    channel_id: str | None = Field(default=None)
     bot_manager_role: str = Field(default='Ally')
-    sync_slash_commands: bool = Field(default=os.getenv('DISCORD_SYNC_SLASH_COMMANDS', 'true').lower() in ('1', 'true', 'yes', 'on'))
-    slash_guild_id: str | None = Field(default=os.getenv('DISCORD_SLASH_GUILD_ID'))
-    global_slash_commands: bool = Field(default=os.getenv('DISCORD_GLOBAL_SLASH_COMMANDS', 'false').lower() in ('1', 'true', 'yes', 'on'))
+    sync_slash_commands: bool = Field(default=True)
+    slash_guild_id: str | None = Field(default=None)
+    global_slash_commands: bool = Field(default=False)
     
     system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
     management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike' })
@@ -437,6 +459,7 @@ class TUIConfig(BaseModel):
 class BotConfig(BaseModel):
     """Main configuration container"""
     api: APIConfig = Field(default_factory=APIConfig)
+    providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
     files: FileConfig = Field(default_factory=FileConfig)
     search: SearchConfig = Field(default_factory=SearchConfig)
@@ -481,6 +504,17 @@ def config_scope(settings):
         _task_config.reset(token)
 
 
+def _merge_config(values, overrides):
+    """Merge nested settings without dropping sibling provider defaults."""
+    for key, value in overrides.items():
+        if key not in values:
+            continue
+        if isinstance(values[key], dict) and isinstance(value, dict):
+            _merge_config(values[key], value)
+        else:
+            values[key] = value
+
+
 def config_for_agent(bot_name):
     """Validate overrides into an isolated snapshot without mutating defaults."""
     import json
@@ -488,9 +522,7 @@ def config_for_agent(bot_name):
     values = _default_config.model_dump()
     path = Path(_default_config.logging.base_log_dir) / bot_name / "config_overrides.json"
     if path.exists():
-        for section, overrides in json.loads(path.read_text(encoding="utf-8")).items():
-            if section in values and isinstance(overrides, dict):
-                values[section].update(overrides)
+        _merge_config(values, json.loads(path.read_text(encoding="utf-8")))
     settings = BotConfig.model_validate(values)
     apply_embedding_profile(settings)
     return settings
@@ -522,15 +554,11 @@ def apply_overrides(bot_name: str) -> None:
         overrides = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return
-    for section, values in overrides.items():
-        sub = getattr(config, section, None)
-        if sub is None or not isinstance(values, dict):
-            continue
-        for k, v in values.items():
-            try:
-                setattr(sub, k, v)
-            except Exception:
-                pass
+    values = {name: getattr(config, name).model_dump() for name in BotConfig.model_fields}
+    _merge_config(values, overrides)
+    validated = BotConfig.model_validate(values)
+    for section in BotConfig.model_fields:
+        setattr(config, section, getattr(validated, section))
     apply_embedding_profile(config)
 
 def init_logging():

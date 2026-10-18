@@ -26,6 +26,6 @@ Bookshelf tools return Markdown to the agent while keeping structured input sche
 
 Foreground model tools are `bookshelf_status`, `bookshelf_list`, `bookshelf_begin`, and, when a PDF/EPUB is attached, `bookshelf_add`. They are available in server turns, Discord DMs, and TUI chat. Libraries are not shared between bot profiles; two agents using this tooling operate on different cache roots.
 
-Set `READER_API_TYPE` and `READER_MODEL`, or launch Discord with `--reader-api` and `--reader-model`, to route background reading independently from chat and DMN. The TUI launcher exposes the same choices. See `.env.example` for indexing, retrieval, media, interval, and prior-scope settings. `READER_PRIOR_SCOPE=global` matches normal public-channel recall; use `agent` to restrict memory priors to the bot's own memory owner ID.
+Set `ReadingConfig.reader_api_type` and `reader_model`, or launch Discord with `--reader-api` and `--reader-model`, to route background reading independently from chat and DMN. The TUI launcher exposes the same choices. See [configuration](configuration.md) and the models in `agent/bot_config.py` for indexing, retrieval, media, interval, and prior-scope settings. `ReadingConfig.prior_scope='global'` matches normal public-channel recall; use `'agent'` to restrict memory priors to the bot's own memory owner ID.
 
 The YAML interfaces are `agent/prompts/reading_prompt_formats.yaml` and `agent/prompts/reading_system_prompts.yaml`. A persona can override their named keys in its existing prompt files.

@@ -15,6 +15,7 @@ from tui.shared import PATHS, discover_bots
 from agent.bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
     AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
+    TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig,
 )
 
 # (tab_id, display_label, config_class, fields_to_skip)
@@ -28,6 +29,12 @@ SECTIONS: list[tuple[str, str, type, set]] = [
     ("search",       "Search",       SearchConfig,       set()),
     ("system",       "System",       SystemConfig,       set()),
     ("tui",          "TUI rooms",    TUIConfig,          set()),
+    ("todo", "Todos", TodoConfig, set()),
+    ("bookshelf", "Bookshelf", BookshelfConfig, set()),
+    ("reading", "Reader", ReadingConfig, set()),
+    ("logging", "Logging", LogConfig, set()),
+    ("discord", "Discord", DiscordConfig, set()),
+    ("api", "Repository", APIConfig, {"discord_token", "github_token", "notion_api_key"}),
 ]
 
 _SIMPLE = (int, float, str, bool)
@@ -199,7 +206,8 @@ class ConfigPage(Vertical):
         result = {key: value for key, value in current.items() if key not in editable}
         for tab_id, _, config_class, skip in SECTIONS:
             section_defaults = config_class().model_dump()
-            section: dict = {}
+            editable_fields = {name for name, *_ in _simple_fields(config_class)} - skip
+            section = {key: value for key, value in current.get(tab_id, {}).items() if key not in editable_fields}
             for name, ftype, default, _ in _simple_fields(config_class):
                 if name in skip:
                     continue
@@ -209,7 +217,9 @@ class ConfigPage(Vertical):
                         val: Any = self.query_one(f"#{widget_id}", Switch).value
                     else:
                         raw = self.query_one(f"#{widget_id}", Input).value.strip()
-                        if ftype is int:
+                        if not raw and type(None) in get_args(config_class.model_fields[name].annotation):
+                            val = None
+                        elif ftype is int:
                             val = int(raw)
                         elif ftype is float:
                             val = float(raw)

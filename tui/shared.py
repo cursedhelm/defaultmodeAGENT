@@ -14,7 +14,7 @@ SCRIPT_DIR = Path(__file__).parent.parent.resolve()
 sys.path.insert(0, str(SCRIPT_DIR / "agent"))
 
 from api_client import PROVIDER_TOOL_STYLE, get_api_config
-from bot_config import PromptSchema
+from bot_config import PromptSchema, config
 
 SUPPORTED_APIS = list(PROVIDER_TOOL_STYLE.keys())
 
@@ -324,9 +324,10 @@ def tokenize(text: str) -> list[str]:
 
 def list_ollama_models() -> list[str]:
     try:
-        r = subprocess.run(["ollama", "list"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            return [l.split()[0] for l in r.stdout.strip().split("\n")[1:] if l.strip()]
+        import urllib.request
+        base = config.providers.ollama.api_base.rstrip('/').removesuffix('/v1')
+        with urllib.request.urlopen(f'{base}/api/tags', timeout=5) as response:
+            return [model['name'] for model in json.loads(response.read()).get('models', [])]
     except Exception:
         pass
     return []
@@ -335,7 +336,7 @@ def list_ollama_models() -> list[str]:
 def list_llama_server_models() -> list[str]:
     try:
         import urllib.request, json
-        base = os.getenv("LLAMA_SERVER_API_BASE", "http://127.0.0.1:8080").rstrip("/")
+        base = config.providers.llama_server.api_base.rstrip("/")
         models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
         with urllib.request.urlopen(models_url, timeout=5) as r:
             return [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
@@ -349,7 +350,7 @@ def list_openai_models() -> list[str]:
         return []
     try:
         import openai
-        return sorted([m.id for m in openai.OpenAI(api_key=k).models.list().data if any(x in m.id for x in ["gpt", "o1", "o3", "o4"])])
+        return sorted([m.id for m in openai.OpenAI(api_key=k, base_url=config.providers.openai.api_base).models.list().data if any(x in m.id for x in ["gpt", "o1", "o3", "o4"])])
     except Exception:
         return []
 
@@ -360,7 +361,7 @@ def list_anthropic_models() -> list[str]:
         return []
     try:
         import anthropic
-        return sorted([m.id for m in anthropic.Anthropic(api_key=k).models.list().data], reverse=True)
+        return sorted([m.id for m in anthropic.Anthropic(api_key=k, base_url=config.providers.anthropic.api_base).models.list().data], reverse=True)
     except Exception:
         return ["claude-opus-4-20250514", "claude-sonnet-4-20250514", "claude-haiku-4-5"]
 
@@ -368,7 +369,7 @@ def list_anthropic_models() -> list[str]:
 def list_vllm_models() -> list[str]:
     try:
         import urllib.request, json
-        base = os.getenv("VLLM_API_BASE", "http://localhost:4000").rstrip("/")
+        base = config.providers.vllm.api_base.rstrip("/")
         models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
         with urllib.request.urlopen(models_url, timeout=5) as r:
             return [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
@@ -377,12 +378,11 @@ def list_vllm_models() -> list[str]:
 
 
 def list_unsloth_models() -> list[str]:
-    k = os.getenv("UNSLOTH_API_KEY")
-    if not k:
-        return []
     try:
         import urllib.request, json
-        base = os.getenv("UNSLOTH_API_BASE", "http://localhost:8888").rstrip("/")
+        provider = get_api_config('unsloth')
+        k = provider.api_key
+        base = provider.api_base.rstrip("/")
         models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
         req = urllib.request.Request(models_url, headers={"Authorization": f"Bearer {k}"})
         with urllib.request.urlopen(req, timeout=5) as r:
@@ -397,7 +397,7 @@ def list_openrouter_models() -> list[str]:
         return []
     try:
         import urllib.request, json
-        req = urllib.request.Request("https://openrouter.ai/api/v1/models", headers={"Authorization": f"Bearer {k}"})
+        req = urllib.request.Request(f"{config.providers.openrouter.api_base.rstrip('/')}/models", headers={"Authorization": f"Bearer {k}"})
         with urllib.request.urlopen(req, timeout=10) as r:
             models = json.loads(r.read().decode()).get("data", [])
             free = [m["id"] for m in models if ":free" in m["id"]][:10]
@@ -415,7 +415,7 @@ def list_gemini_models() -> list[str]:
         from google import genai
         return sorted([
             m.name.replace("models/", "")
-            for m in genai.Client(api_key=k).models.list()
+            for m in genai.Client(api_key=k, http_options={"base_url": config.providers.gemini.api_base} if config.providers.gemini.api_base else None).models.list()
             if "gemini" in m.name.lower() and "generateContent" in (m.supported_generation_methods or [])
         ])
     except Exception:

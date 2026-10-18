@@ -46,22 +46,6 @@ from dotenv import load_dotenv
 
 MAX_IMAGE_DIM = 640
 PROVIDER_TOOL_STYLE = {name: name if name in ("anthropic", "gemini") else "openai" for name in PROVIDERS}
-ENDPOINT_DEFAULTS = {
-    "openai": ProviderConfig(model_name="gpt-4.1-mini"),
-    "anthropic": ProviderConfig(model_name="claude-haiku-4-5"),
-    "gemini": ProviderConfig(model_name="gemini-3-flash-preview"),
-    "openrouter": ProviderConfig(
-        model_name="moonshotai/kimi-k2:free", api_base="https://openrouter.ai/api/v1"
-    ),
-    "ollama": ProviderConfig(model_name="gemma4:12b", api_base="http://localhost:11434", api_key="ollama"),
-    "llama-server": ProviderConfig(
-        model_name="unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL",
-        api_base="http://127.0.0.1:8888",
-        api_key="llama-server",
-    ),
-    "vllm": ProviderConfig(model_name="google/gemma-3-4b-it", api_base="http://localhost:4000"),
-    "unsloth": ProviderConfig(model_name="gemma-4-26B-A4B-it-GGUF", api_base="http://localhost:8888"),
-}
 api = APIState()
 
 
@@ -215,32 +199,6 @@ def _require_env(var: str) -> str:
     if not val:
         raise OSError(f"Environment variable {var} is required")
     return val
-
-
-def _env_bool(var: str, default: bool | None = None) -> bool | None:
-    value = os.getenv(var)
-    if value is None or not value.strip():
-        return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _env_int(var: str, default: int | None = None) -> int | None:
-    value = os.getenv(var)
-    if value is None or not value.strip():
-        return default
-    return int(value)
-
-
-def _env_float(var: str, default: float | None = None) -> float | None:
-    value = os.getenv(var)
-    if value is None or not value.strip():
-        return default
-    return float(value)
-
-
-def _env_list(var: str) -> list[str]:
-    value = os.getenv(var, "")
-    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 def _openai_capabilities(name: str | None) -> OpenAIModelCapabilities:
@@ -404,47 +362,26 @@ def _openai_compat_key(provider: str, api_key: str | None) -> str:
 
 
 def get_api_config(api_type: str, model_override: str | None = None) -> ProviderConfig:
-    if api_type not in ENDPOINT_DEFAULTS:
-        raise ValueError(f"Unsupported API type: {api_type}")
-    defaults = ENDPOINT_DEFAULTS[api_type]
+    from bot_config import config
+    defaults = config.providers.for_provider(api_type)
     prefix = api_type.upper().replace("-", "_")
-    base = os.getenv(f"{prefix}_API_BASE", defaults.api_base)
-    key = os.getenv(f"{prefix}_API_KEY", defaults.api_key)
+    base = defaults.api_base
+    key = os.getenv(f"{prefix}_API_KEY")
     if api_type == "ollama":
         key = "ollama"
-    elif api_type == "unsloth" and _is_loopback_url(base) and not _env_bool("UNSLOTH_REQUIRE_AUTH", False):
+    elif api_type == "llama-server":
+        key = key or "llama-server"
+    elif api_type == "unsloth" and _is_loopback_url(base) and not defaults.require_auth:
         key = "not-needed"
     elif not key:
         key = _require_env(f"{prefix}_API_KEY")
-    return ProviderConfig(
-        model_name=model_override or os.getenv(f"{prefix}_MODEL_NAME", defaults.model_name),
-        api_base=base,
-        api_key=key,
-    )
+    return ProviderConfig(model_name=model_override or defaults.model_name, api_base=base, api_key=key)
 
 
 def provider_defaults(provider: str) -> tuple[SamplingConfig, ProviderOptions]:
-    prefix = provider.upper().replace("-", "_")
-    sampling = SamplingConfig(
-        top_k=_env_int(f"{prefix}_TOP_K"),
-        min_p=_env_float(f"{prefix}_MIN_P"),
-        repetition_penalty=_env_float(f"{prefix}_REPETITION_PENALTY"),
-        max_output_tokens=_env_int(f"{prefix}_MAX_OUTPUT_TOKENS", 12_000),
-    )
-    options = ProviderOptions(
-        reasoning=ReasoningConfig(
-            enabled=_env_bool(f"{prefix}_ENABLE_THINKING"),
-            effort=os.getenv(f"{prefix}_REASONING_EFFORT") or None,
-            budget_tokens=_env_int(f"{prefix}_REASONING_BUDGET_TOKENS"),
-            capture=_env_bool(f"{prefix}_CAPTURE_REASONING", True),
-            mode=(os.getenv("ANTHROPIC_THINKING_TYPE") or None) if provider == "anthropic" else None,
-        ),
-        server_tools={
-            "enabled": _env_bool(f"{prefix}_ENABLE_TOOLS", False),
-            "enabled_tools": _env_list(f"{prefix}_ENABLED_TOOLS"),
-        },
-    )
-    return sampling, options
+    from bot_config import config
+    settings = config.providers.for_provider(provider)
+    return settings.sampling.model_copy(deep=True), settings.options.model_copy(deep=True)
 
 
 def resolve_request(
@@ -1533,21 +1470,15 @@ async def get_embeddings(
         if state_applies
         else get_api_config(provider)
     )
-    prefix = provider.upper().replace("-", "_")
-    embedding_base = api_base or os.getenv(f"{prefix}_EMBED_API_BASE") or cfg.api_base
+    profile = bot_settings.providers.for_provider(provider)
+    embedding_base = api_base or profile.embedding_api_base or cfg.api_base
 
     if provider == "anthropic":
         raise ValueError("Anthropic does not expose an embeddings endpoint")
 
     from embedding_preparation import prepare_embedding_inputs
 
-    default_models = {
-        "openai": "text-embedding-3-small",
-        "ollama": "all-minilm:latest",
-        "openrouter": "openai/text-embedding-3-small",
-        "gemini": "gemini-embedding-001",
-    }
-    embed_model = model or os.getenv(f"{prefix}_EMBED_MODEL") or default_models.get(provider, cfg.model_name)
+    embed_model = model or profile.embedding_model or cfg.model_name
     preparation = dict(
         provider=provider,
         model=embed_model,

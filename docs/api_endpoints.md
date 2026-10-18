@@ -161,7 +161,7 @@ Related code inspected includes TUI and Discord runtime wiring, `DiscordAPIWorke
 | Entry point | Contract |
 | --- | --- |
 | `initialize_api_client(args)` | Configure module-local `api`, bot identity, logging path, and provider defaults. Reads `args.api` and `args.model`; `bot_name` is optional. |
-| `get_api_config(provider, model_override=None)` | Resolve model, credentials, and optional base URL from environment/defaults. Returns `ProviderConfig`. |
+| `get_api_config(provider, model_override=None)` | Resolve model/base from `BotConfig.providers` and credentials from the environment. Returns `ProviderConfig`. |
 | `call_api_detailed(user_content, **options)` | Return a `ProviderResponse`, after dispatch, console output, token estimation, and awaited log submission. |
 | `call_api(*args, **kwargs)` | Preserve the agent-facing string ABI, including optional `<think>` blocks. |
 | `update_api_*` | Mutate defaults for subsequent requests. Existing callers directly access `api` too. |
@@ -213,24 +213,24 @@ The client uses SDK methods rather than a standalone HTTP endpoint registry. The
 | Provider | Default model | Explicit base configuration | Chat operation | Credential rule |
 | --- | --- | --- | --- | --- |
 | `openai` | `gpt-4.1-mini` | No base passed from `ProviderConfig` | `chat.completions.create` or `responses.create` | Require `OPENAI_API_KEY` |
-| `openrouter` | `moonshotai/kimi-k2:free` | `OPENROUTER_API_BASE`, default `https://openrouter.ai/api/v1`; passed unchanged | `chat.completions.create` | Require `OPENROUTER_API_KEY` |
-| `ollama` | `gemma4:12b` | `OLLAMA_API_BASE`, default `http://localhost:11434`; ensure `/v1` | `chat.completions.create` | Fixed `ollama` sentinel in config |
-| `llama-server` | `unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL` | `LLAMA_SERVER_API_BASE`, default `http://127.0.0.1:8888`; ensure `/v1` | `chat.completions.create` | `LLAMA_SERVER_API_KEY`, default `llama-server` |
-| `vllm` | `google/gemma-3-4b-it` | `VLLM_API_BASE`, default `http://localhost:4000`; ensure `/v1` | `chat.completions.create` | Require `VLLM_API_KEY`, including local endpoints |
-| `unsloth` | `gemma-4-26B-A4B-it-GGUF` | `UNSLOTH_API_BASE`, default `http://localhost:8888`; ensure `/v1` | `chat.completions.create` | Loopback defaults to `not-needed`; remote or `UNSLOTH_REQUIRE_AUTH` requires key |
+| `openrouter` | `moonshotai/kimi-k2:free` | `providers.openrouter.api_base`, default `https://openrouter.ai/api/v1`; passed unchanged | `chat.completions.create` | Require `OPENROUTER_API_KEY` |
+| `ollama` | `gemma4:12b` | `providers.ollama.api_base`, default `http://localhost:11434`; ensure `/v1` | `chat.completions.create` | Fixed `ollama` sentinel in config |
+| `llama-server` | `unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL` | `providers.llama_server.api_base`, default `http://127.0.0.1:8888`; ensure `/v1` | `chat.completions.create` | `LLAMA_SERVER_API_KEY`, default `llama-server` |
+| `vllm` | `google/gemma-3-4b-it` | `providers.vllm.api_base`, default `http://localhost:4000`; ensure `/v1` | `chat.completions.create` | Require `VLLM_API_KEY`, including local endpoints |
+| `unsloth` | `gemma-4-26B-A4B-it-GGUF` | `providers.unsloth.api_base`, default `http://localhost:8888`; ensure `/v1` | `chat.completions.create` | Loopback defaults to `not-needed`; remote or `providers.unsloth.require_auth` requires key |
 | `anthropic` | `claude-haiku-4-5` | No base passed from `ProviderConfig` | `messages.create` | Require `ANTHROPIC_API_KEY` |
 | `gemini` | `gemini-3-flash-preview` | No base passed from `ProviderConfig` | `client.aio.models.generate_content` | Require `GEMINI_API_KEY` |
 
-Every model default can be replaced by `<PREFIX>_MODEL_NAME` or the explicit model argument; prefixes uppercase provider names and replace `-` with `_`. `_with_v1_base` strips trailing slashes and appends `/v1` unless already present. It does not validate a URL; an absent base becomes `/v1`. Loopback recognition is limited to hostnames `localhost`, `127.0.0.1`, and `::1`. Unsloth ignores even a configured key on loopback unless authentication is explicitly required.
+Every model default can be replaced in `BotConfig.providers.<provider>.model_name`, a per-agent nested override, or the explicit model argument. Only credentials are read from `.env`. `_with_v1_base` strips trailing slashes and appends `/v1` unless already present. It does not validate a URL; an absent base becomes `/v1`. Loopback recognition is limited to hostnames `localhost`, `127.0.0.1`, and `::1`. Unsloth ignores even a configured key on loopback unless authentication is explicitly required.
 
 ### Configuration precedence and mutation
 
 - Provider: `api_type_override` or `api.api_type`.
-- Dispatch config: a truthy provider override without a model override reloads that provider's default config; a model override reloads config with that model; otherwise dispatch snapshots the module's model/key/base. Thus even overriding with the same provider reloads environment configuration, and a model-only override does not preserve customized state credentials/base.
+- Dispatch config: matching active state supplies its model/key/base, with an explicit model override taking precedence over its model. Switching provider resolves that provider's Pydantic settings and environment credential.
 - Temperature/top-p/frequency/presence penalties: explicit non-`None` keyword, otherwise current state, even when switching providers.
-- Top-k/min-p/repetition penalty/output cap: explicit non-`None` keyword, otherwise state for the active provider or provider environment defaults when switching. `max_tokens` is the public keyword for `SamplingConfig.max_output_tokens`.
-- Reasoning fields: explicit non-`None` keyword, then explicitly set fields in nested `ProviderOptions.reasoning`, then state/environment. `model_fields_set` preserves the distinction between omitted and explicitly null nested fields. Cross-provider capture defaults to `True`, rather than reading `<PREFIX>_CAPTURE_REASONING`.
-- Server tools: environment `<PREFIX>_ENABLE_TOOLS` and `<PREFIX>_ENABLED_TOOLS` apply only when `provider_options is None`. Passing `{}` suppresses those environment defaults.
+- Top-k/min-p/repetition penalty/output cap: explicit non-`None` keyword, otherwise state for the active provider or its configured `sampling` model when switching. `max_tokens` is the public keyword for `SamplingConfig.max_output_tokens`.
+- Reasoning fields: explicit non-`None` keyword, then explicitly set fields in nested `ProviderOptions.reasoning`, then active state or configured provider options. Omitted and explicitly null nested fields remain distinct.
+- Server tools: the provider's `options.server_tools` defaults apply when `provider_options is None`. Passing `{}` suppresses those tool defaults.
 - A supplied `ProviderOptions` instance is reused and mutated: resolved reasoning replaces its reasoning object, and Unsloth can add media to its `extra_body`. Reusing it can retain earlier state and media.
 
 `APIState` repeats all eight sampling fields and four reasoning fields from the schema, but inherits plain `BaseModel`, not `PersistableModel`. Construction validates fields; subsequent assignments are not configured for validation. Four update functions manually check ranges, while top-k/min-p/repetition/reasoning assignments do not. `update_api_reasoning(capture=False)` also resets enabled/effort/budget to `None`; it is not a partial update for those fields. The eventual `SamplingConfig`/`ReasoningConfig` construction performs another validation pass.
@@ -325,7 +325,7 @@ Embedding flow is separate from chat dispatch:
 
 1. Normalize string/list input; return early for an empty list. Default titles are aligned to input items.
 2. When provider is omitted, take provider/model/base/token budget from `bot_config.config.embedding`, respecting explicit arguments. When provider is supplied, skip those profile defaults; fallback token budget is 256.
-3. Use matching active chat state for credentials/base if it has a model; otherwise resolve provider config. Choose base from explicit argument, `<PREFIX>_EMBED_API_BASE`, then config. Anthropic is rejected after this config resolution.
+3. Use matching active chat state for credentials/base if it has a model; otherwise resolve provider config. Choose base from explicit argument, the provider profile's `embedding_api_base`, then resolved config. Choose the embedding model from the explicit argument, profile's `embedding_model`, then the resolved model. Anthropic is rejected after this config resolution.
 4. Pick the embedding model and call `prepare_embedding_inputs` with task, titles, budget, credentials, base, and compression policy. Preparation owns fitting/prefix behavior; this is not chat token estimation.
 5. Gemini uses `client.aio.models.embed_content`; all compatible providers use `client.embeddings.create`. Gemini/OpenAI do not pass the resolved embedding base to their SDK constructors here, although preparation receives it. Compatible local bases get `/v1`; OpenRouter's base is unchanged.
 6. Compatible embedding clients disable SDK retries. For llama-server only, a recognized API status error reporting a smaller context/batch limit triggers one re-preparation of original items and one retry. With compression disabled, it raises `EmbeddingCapacityError` for higher-level lossless replanning instead.

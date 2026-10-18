@@ -118,6 +118,8 @@ python setup.py
 
 Setup prepares the environment and guides you through provider credentials. Activate the created virtual environment, then run `python run_tui.py`. In **Prompts**, create or select an agent and shape its voice. Use **Chat** to try a foreground conversation, or configure its Discord token and start it from **Launch** for channel participation and background activity.
 
+Keep credentials in `.env`. All non-secret defaults live in the Pydantic models in `agent/bot_config.py`, with per-agent changes in TUI **Config** or `cache/<agent>/config_overrides.json`. See [configuration](docs/configuration.md) for provider, sampling, reasoning and repository settings.
+
 Give it conversations to remember, material to explore, and time to reflect. Return to **Memory** and **Viz** to see what those experiences have become.
 
 ## Explore further

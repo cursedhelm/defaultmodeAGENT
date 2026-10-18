@@ -897,9 +897,10 @@ def test_video_content_uses_each_server_extension(tmp_path):
 
 
 def test_local_unsloth_uses_no_auth_sentinel_and_request_level_media(tmp_path, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_API_BASE", "http://127.0.0.1:8888/v1")
+    from bot_config import config as bot_config
+    monkeypatch.setattr(bot_config.providers.unsloth, "api_base", "http://127.0.0.1:8888/v1")
     monkeypatch.setenv("UNSLOTH_API_KEY", "stale-key")
-    monkeypatch.delenv("UNSLOTH_REQUIRE_AUTH", raising=False)
+    monkeypatch.setattr(bot_config.providers.unsloth, "require_auth", False)
     config = api_client.get_api_config("unsloth", "model")
     assert config.api_key == "not-needed"
 

@@ -256,7 +256,7 @@ async def _repo_action(session, owner, name, tail):
     runtime = session.runtime
     if not hasattr(runtime, 'github_repo'):
         token = os.getenv(f'GITHUB_TOKEN_{runtime.agent_name.upper()}') or os.getenv('GITHUB_TOKEN')
-        repo_name = os.getenv(f'GITHUB_REPO_{runtime.agent_name.upper()}') or os.getenv('GITHUB_REPO')
+        repo_name = runtime.settings.api.github_repo
         if not token or not repo_name:
             raise RuntimeError('GitHub capability is not configured for this agent')
         runtime.github_repo = await asyncio.to_thread(GitHubRepo, token, repo_name)
