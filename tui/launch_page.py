@@ -15,7 +15,10 @@ from tui.shared import (
     get_api_env_key, get_models_for_api, SelectableItem,
     check_pid_running,
 )
-from tui.embedding_service import preferred_profile, load_profile, save_profile, check_profile, EmbeddingServer
+from tui.embedding_service import (
+    preferred_profile, provider_profile, load_profile, save_profile,
+    list_embedding_models, check_profile, EmbeddingServer,
+)
 
 LOG_READ_BYTES = 4096
 def _write_process_log(log: RichLog, text: str) -> None:
@@ -128,8 +131,7 @@ class LaunchPage(Vertical):
                             ('OpenRouter', 'openrouter'), ('vLLM', 'vllm'), ('Unsloth', 'unsloth')],
                             value='llama-server', allow_blank=False, id='embed-provider'), classes='embedding-provider'),
                         Vertical(Label('Model'),
-                            Select([('EmbeddingGemma 2', preferred_profile().model)], value=preferred_profile().model,
-                            allow_blank=False, id='embed-model-select'), classes='embedding-model'),
+                            Select([], prompt='embedding model', id='embed-model-select'), classes='embedding-model'),
                         classes='embedding-field-row'),
                     Input(value=preferred_profile().model, placeholder='or type embedding model', id='embed-model'),
                     Label('Endpoint'),
@@ -161,6 +163,7 @@ class LaunchPage(Vertical):
 
     def on_mount(self):
         self._embedding_profile = preferred_profile()
+        self._embedding_form_provider = self._embedding_profile.provider
         self._embedding_server = EmbeddingServer()
         self._populate_bots()
         self._populate_apis()
@@ -170,6 +173,7 @@ class LaunchPage(Vertical):
             SelectableItem("chronpression", "chronpression", "no LLM required", True)
         )
         self._scan_existing_pids()
+        self._schedule_embedding_models()
 
     def _populate_bots(self):
         lv = self.query_one("#bot-list", ListView)
@@ -219,15 +223,15 @@ class LaunchPage(Vertical):
         lv.loading = True
         models = await self._fetch_models(api).wait()
         lv.loading = False
-        if api == 'llama-server' and not models:
-            self.app.notify('Could not discover llama-server models. Check providers.llama_server.api_base and model_list_timeout_seconds in bot_config.py, then reselect the API to retry. Showing the configured default.', severity='warning', timeout=10)
+        if api in {'llama-server', 'unsloth'} and not models:
+            self.app.notify(f'Could not discover {api} models. Check providers.{api.replace("-", "_")}.api_base and model_list_timeout_seconds in bot_config.py, then reselect the API to retry. Showing the configured default.', severity='warning', timeout=10)
         d = get_default_model(api)
         if target in {"#dmn-model-list", "#reader-model-list"}:
             lv.append(SelectableItem("(same)", "", "use main model", True))
         if target == "#dmn-model-list":
             lv.append(SelectableItem("chronpression", "chronpression", "no LLM required", True))
         for m in models or ([d] if d else []):
-            subtitle = '(configured default; discovery unavailable)' if api == 'llama-server' and not models else '(default)' if m == d else ''
+            subtitle = '(configured default; discovery unavailable)' if api in {'llama-server', 'unsloth'} and not models else '(default)' if m == d else ''
             lv.append(SelectableItem(m, m, subtitle, True))
         if target == "#model-list":
             self.query_one("#model-input", Input).value = d or ""
@@ -250,14 +254,12 @@ class LaunchPage(Vertical):
         self._embedding_profile = profile
         self._embedding_form_provider = profile.provider
         self.query_one('#embed-provider', Select).value = profile.provider
-        choice = self.query_one('#embed-model-select', Select)
-        choice.set_options([(profile.model, profile.model)])
-        choice.value = profile.model
         for key, value in (('model', profile.model), ('base', profile.api_base),
                            ('hf', profile.hf_repo), ('executable', profile.executable),
                            ('tokens', str(profile.max_embed_tokens)), ('passages', str(profile.passage_tokens))):
             self.query_one('#embed-' + key, Input).value = value
         self._embedding_status('Profile loaded. Check verifies actual batch embeddings. Save or Launch Bot applies it.')
+        self._schedule_embedding_models()
 
     def _read_embedding_profile(self):
         from bot_config import EmbeddingConfig
@@ -277,24 +279,74 @@ class LaunchPage(Vertical):
 
     @on(Select.Changed, '#embed-model-select')
     def on_embedding_model(self, event):
-        if event.value is not Select.BLANK:
+        if isinstance(event.value, str) and event.value == event.select.value:
             self.query_one('#embed-model', Input).value = str(event.value)
+
+    def _schedule_embedding_models(self, delay=0, select_first=False):
+        provider = self.query_one('#embed-provider', Select).value
+        base = self.query_one('#embed-base', Input).value.strip()
+        self._embedding_models_source = (provider, base)
+        self._embedding_models_generation = getattr(self, '_embedding_models_generation', 0) + 1
+        generation = self._embedding_models_generation
+        timer = getattr(self, '_embedding_models_timer', None)
+        if timer:
+            timer.stop()
+        choice = self.query_one('#embed-model-select', Select)
+        choice.set_options([])
+        choice.disabled = True
+        model = self.query_one('#embed-model', Input).value.strip()
+        if delay:
+            self._embedding_models_timer = self.set_timer(delay,
+                lambda: self._load_embedding_models(provider, base, model, generation, select_first))
+        else:
+            self._load_embedding_models(provider, base, model, generation, select_first)
+
+    @work(exclusive=True, group='embedding-models')
+    async def _load_embedding_models(self, provider, base, model, generation, select_first):
+        choice = self.query_one('#embed-model-select', Select)
+        try:
+            profile = self._embedding_profile.model_copy(update={'provider': provider, 'api_base': base, 'model': model})
+            models = await list_embedding_models(profile)
+            if generation != self._embedding_models_generation:
+                return
+            choice.set_options([(value, value) for value in models])
+            current = self.query_one('#embed-model', Input).value.strip()
+            if current in models:
+                choice.value = current
+            elif models and current == model and (not current or select_first):
+                choice.value = models[0]
+            self._embedding_status(f'{len(models)} embedding models found. Check verifies batch embeddings.'
+                if models else 'No embedding models identified here. Enter a model alias and use Check to verify it.')
+        except Exception as exc:
+            if generation == self._embedding_models_generation:
+                self._embedding_status(f'Embedding model discovery unavailable: {exc}')
+        finally:
+            if generation == self._embedding_models_generation:
+                choice.disabled = False
+
+    @on(Input.Changed, '#embed-base')
+    def on_embedding_endpoint(self, event):
+        if not hasattr(self, '_embedding_profile') or event.value != event.input.value:
+            return
+        source = (self.query_one('#embed-provider', Select).value, event.value.strip())
+        if source != getattr(self, '_embedding_models_source', None):
+            selected = self.query_one('#embed-model-select', Select).value
+            model = self.query_one('#embed-model', Input)
+            if isinstance(selected, str) and model.value.strip() == selected:
+                model.value = ''
+            self._schedule_embedding_models(delay=0.4)
 
     @on(Select.Changed, '#embed-provider')
     def on_embedding_provider(self, event):
-        if not hasattr(self, '_embedding_profile'):
+        if not hasattr(self, '_embedding_profile') or event.value != event.select.value:
             return
         self.query_one('#embed-start', Button).disabled = event.value != 'llama-server'
         if event.value != getattr(self, '_embedding_form_provider', self._embedding_profile.provider):
-            defaults = {'ollama': ('all-minilm:latest', 'http://localhost:11434'),
-                        'llama-server': (preferred_profile().model, preferred_profile().api_base),
-                        'openai': ('text-embedding-3-small', 'https://api.openai.com'),
-                        'openrouter': ('openai/text-embedding-3-small', 'https://openrouter.ai/api')}
-            if event.value in defaults:
-                model, base = defaults[event.value]
-                self.query_one('#embed-model', Input).value = model
-                self.query_one('#embed-base', Input).value = base
-                self.query_one('#embed-tokens', Input).value = '160' if event.value == 'ollama' else '2048'
+            profile = provider_profile(event.value)
+            self.query_one('#embed-model', Input).value = profile.model
+            self.query_one('#embed-base', Input).value = profile.api_base
+            self.query_one('#embed-tokens', Input).value = str(profile.max_embed_tokens)
+            self._schedule_embedding_models(select_first=True)
         self._embedding_form_provider = event.value
 
     def _save_embedding(self):
@@ -323,11 +375,10 @@ class LaunchPage(Vertical):
             result = await check_profile(profile)
             if self._read_embedding_profile() != profile:
                 return
-            if result['models']:
-                choice = self.query_one('#embed-model-select', Select)
-                choice.set_options([(model, model) for model in result['models']])
-                if profile.model in result['models']:
-                    choice.value = profile.model
+            choice = self.query_one('#embed-model-select', Select)
+            choice.set_options([(model, model) for model in result['models']])
+            if profile.model in result['models']:
+                choice.value = profile.model
             if result['available']:
                 profile.dimensions = result['dimensions']
                 self._embedding_profile = profile

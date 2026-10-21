@@ -152,7 +152,7 @@ def _prepare_sync(texts: list[str], *, provider: str, model: str, api_base: str 
                 raise ValueError(f'Embedding input {index} preparation failed: {exc}') from exc
             values.append(value)
             reports.append({'index': index, **report})
-        logging.info('Embedding preparation: model=%s task=%s budget=%d tokenizer=%s counts=%s',
+        logging.debug('Embedding preparation: model=%s task=%s budget=%d tokenizer=%s counts=%s',
                      model, task, budget, tokenizer, reports)
         return PreparedEmbeddings(values, reports, budget, tokenizer)
 

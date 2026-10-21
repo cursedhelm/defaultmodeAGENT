@@ -266,6 +266,12 @@ def get_api_env_key(api: str) -> Optional[str]:
 
 
 def check_api_available(api: str) -> bool:
+    if api == "unsloth":
+        try:
+            get_api_config(api)
+            return True
+        except OSError:
+            return False
     k = get_api_env_key(api)
     return True if k is None else bool(os.getenv(k))
 
@@ -333,25 +339,25 @@ def list_ollama_models() -> list[str]:
     return []
 
 
-_llama_model_cache = {}
-_llama_model_cache_lock = threading.Lock()
+_local_model_cache = {}
+_local_model_cache_lock = threading.Lock()
 
 
-def list_llama_server_models() -> list[str]:
+def _list_local_models(api: str, key: str | None) -> list[str]:
     """Share one successful catalogue lookup across the TUI's selectors."""
     import time
     import urllib.error
     import urllib.request
 
-    settings = config.providers.llama_server
+    settings = config.providers.for_provider(api)
     base = settings.api_base.rstrip('/').removesuffix('/v1')
     headers = {}
-    if key := os.getenv('LLAMA_SERVER_API_KEY'):
+    if key:
         headers['Authorization'] = f'Bearer {key}'
-    cache_key = (base, hashlib.sha256((key or '').encode()).digest())
+    cache_key = (api, base, hashlib.sha256((key or '').encode()).digest())
     # Also coalesce simultaneous requests from Launch, DMN, Reader and Chat.
-    with _llama_model_cache_lock:
-        cached = _llama_model_cache.get(cache_key)
+    with _local_model_cache_lock:
+        cached = _local_model_cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < settings.model_list_cache_seconds:
             return list(cached[1])
         for endpoint in ('/v1/models', '/models'):
@@ -365,11 +371,15 @@ def list_llama_server_models() -> list[str]:
                     if isinstance(model, str) and model and model not in models:
                         models.append(model)
                 if models:
-                    _llama_model_cache[cache_key] = (time.monotonic(), tuple(models))
+                    _local_model_cache[cache_key] = (time.monotonic(), tuple(models))
                     return models
             except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
                 continue
         return []
+
+
+def list_llama_server_models() -> list[str]:
+    return _list_local_models('llama-server', os.getenv('LLAMA_SERVER_API_KEY'))
 
 
 def list_openai_models() -> list[str]:
@@ -407,15 +417,8 @@ def list_vllm_models() -> list[str]:
 
 def list_unsloth_models() -> list[str]:
     try:
-        import urllib.request, json
-        provider = get_api_config('unsloth')
-        k = provider.api_key
-        base = provider.api_base.rstrip("/")
-        models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-        req = urllib.request.Request(models_url, headers={"Authorization": f"Bearer {k}"})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
-    except Exception:
+        return _list_local_models('unsloth', get_api_config('unsloth').api_key)
+    except OSError:
         return []
 
 
@@ -859,7 +862,25 @@ def reduce_dimensions(vectors: Any, method: str = "pca") -> np.ndarray:
 # ─── Viz coord cache ──────────────────────────────────────────────────────────
 
 def _viz_cache_dir(bot_name: str) -> Path:
-    return PATHS.cache_dir / bot_name / "viz_cache"
+    return PATHS.cache_dir / bot_name / "viz" / "projections"
+
+
+def _legacy_viz_cache_dir(bot_name: str) -> Path:
+    old = PATHS.cache_dir / bot_name / 'viz_cache'
+    return old if old.exists() else PATHS.cache_dir / bot_name / 'viz' / 'legacy'
+
+
+_projection_cache_lock = threading.Lock()
+
+
+def _prune_viz_projections(cache_dir: Path, settings) -> None:
+    files = sorted((p for p in cache_dir.glob('*.npz') if re.fullmatch(r'[0-9a-f]{12}', p.stem)),
+                   key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    total = 0
+    for index, path in enumerate(files):
+        total += path.stat().st_size
+        if index >= settings.projection_cache_entries or total > settings.projection_cache_max_mb * 1024 * 1024:
+            path.unlink(missing_ok=True)
 
 
 def _viz_fingerprint(
@@ -894,28 +915,32 @@ def save_viz_cache(
     mags: np.ndarray,
     source_key: Optional[str] = None,
 ) -> bool:
-    """Persist 2-D coords + magnitudes to a compressed .npz file."""
+    """Atomically store projection data and metadata together, then prune."""
+    temporary = None
     try:
+        from bot_config import config_for_agent
+        settings = config_for_agent(bot_name).viz
         cache_dir = _viz_cache_dir(bot_name)
         cache_dir.mkdir(parents=True, exist_ok=True)
         fp = _viz_fingerprint(bot_name, method, memory_ids, source_key)
-        np.savez_compressed(
-            str(cache_dir / f"{fp}.npz"),
-            coords=coords.astype(np.float32),
-            mags=mags.astype(np.float32),
-            memory_ids=np.array(memory_ids, dtype=np.int32),
-        )
-        (cache_dir / f"{fp}.meta.json").write_text(
-            json.dumps({
-                "bot": bot_name, "method": method, "n": len(memory_ids),
-                "fp": fp, "pipeline": VIZ_PIPELINE_VERSION,
-                "source_key": source_key,
-            }),
-            encoding="utf-8",
-        )
+        temporary = cache_dir / f'{fp}.{os.getpid()}-{threading.get_ident()}.tmp'
+        with _projection_cache_lock:
+            with temporary.open('wb') as stream:
+                np.savez_compressed(stream, coords=coords.astype(np.float32), mags=mags.astype(np.float32),
+                    memory_ids=np.array(memory_ids, dtype=np.int32), metadata=np.array(json.dumps({
+                        'bot': bot_name, 'method': method, 'n': len(memory_ids), 'fp': fp,
+                        'pipeline': VIZ_PIPELINE_VERSION, 'source_key': source_key})))
+            os.replace(temporary, cache_dir / f'{fp}.npz')
+            _prune_viz_projections(cache_dir, settings)
         return True
     except Exception:
         return False
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_viz_cache(
@@ -928,12 +953,21 @@ def load_viz_cache(
     try:
         fp      = _viz_fingerprint(bot_name, method, memory_ids, source_key)
         npz_path = _viz_cache_dir(bot_name) / f"{fp}.npz"
+        legacy = False
         if not npz_path.exists():
-            return None
-        data = np.load(str(npz_path))
-        if data["memory_ids"].tolist() != memory_ids:
-            return None
-        return data["coords"], data["mags"]
+            npz_path = _legacy_viz_cache_dir(bot_name) / f'{fp}.npz'
+            legacy = True
+        with np.load(str(npz_path), allow_pickle=False) as data:
+            if data["memory_ids"].tolist() != memory_ids:
+                return None
+            coords, mags = data['coords'], data['mags']
+            if not legacy:
+                metadata = json.loads(str(data['metadata'].item()))
+                if metadata['fp'] != fp or metadata['bot'] != bot_name or metadata['method'] != method:
+                    return None
+        if legacy:
+            save_viz_cache(bot_name, method, memory_ids, coords, mags, source_key)
+        return coords, mags
     except Exception:
         return None
 

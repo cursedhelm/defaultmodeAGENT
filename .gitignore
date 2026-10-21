@@ -104,7 +104,9 @@ tests/test_api_provider_contracts.py
 tests/test_tui_chatrooms.py
 !tests/test_interaction_contracts.py
 !tests/test_tui_model_discovery.py
+!tests/test_theme_extraction.py
 !tests/test_work_scheduling.py
+!tests/test_tui_viz.py
 docs/interaction_contracts.md
 docs/interaction_io_index.json
 docs/interaction_io_map.html
@@ -138,3 +140,11 @@ tests/test_log_export.py
 tests/test_memory_budgeting.py
 tests/test_tui_chatrooms.py
 tests/test_tui_embeddings.py
+!tests/test_relational_selves.py
+!tests/test_tui_model_discovery.py
+!tests/test_tui_embeddings.py
+
+# Inference visibility and recovery regression coverage
+!tests/test_work_scheduling.py
+!tests/test_log_store.py
+!tests/test_tui_full_logs.py

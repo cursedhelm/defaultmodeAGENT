@@ -280,6 +280,104 @@ def test_shared_passages_budget_dedup_and_localized_recall(monkeypatch):
     asyncio.run(check())
 
 
+def test_warm_native_recall_reuses_plans_without_any_tokenizer_or_embedding_requests(monkeypatch):
+    from contextlib import asynccontextmanager
+    from bot_config import EmbeddingConfig
+    import embedder.embedding_service as module
+
+    calls = []
+    original_client = HTTPX_CLIENT
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == '/props':
+            return httpx.Response(200, json={'default_generation_settings': {'n_ctx': 128}})
+        assert request.url.path == '/tokenize'
+        return httpx.Response(200, json={'tokens': [0] * (len(json.loads(request.content)['content'].split()) + 1)})
+
+    monkeypatch.setattr(module.httpx, 'Client', lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs))
+
+    @asynccontextmanager
+    async def slot(*args):
+        yield
+
+    monkeypatch.setattr(module, 'EndpointSlot', slot)
+    batches = []
+
+    async def embed(texts, **kwargs):
+        batches.append(list(texts))
+        return [[1., 0.] for _ in texts]
+
+    embed.lossless_passages = True
+    profile = EmbeddingConfig(provider='llama-server', model='test', api_base='http://embedding.test',
+        dimensions=2, max_embed_tokens=128, passage_tokens=32, batch_tokens=256)
+    service = module.EmbeddingService(profile, embed)
+    text = 'A forest grows beside a winding river. ' * 20
+
+    async def check():
+        initial = await service.sets([text, text])
+        assert initial[0] == initial[1]
+        assert ''.join(text[p['start_char']:p['end_char']] for p in initial[0]) == text
+        request_count, batch_count = len(calls), len(batches)
+        assert request_count > 1 and batch_count
+        again = await service.sets([text])
+        assert again[0] == initial[0]
+        assert len(calls) == request_count
+        assert len(batches) == batch_count
+        # Each task has a different prefix; its plan must not leak across tasks.
+        await service.sets([text], task='query')
+        assert len(calls) > request_count
+        # Returned plans are disposable; consumers cannot corrupt cached offsets.
+        again[0][0]['start_char'] = -1
+        assert (await service.sets([text]))[0][0]['start_char'] == 0
+
+    asyncio.run(check())
+
+
+def test_native_plan_cache_is_bounded_and_remembers_lower_server_capacity(monkeypatch):
+    from contextlib import asynccontextmanager
+    from bot_config import EmbeddingConfig
+    import embedder.embedding_service as module
+
+    @asynccontextmanager
+    async def slot(*args):
+        yield
+
+    monkeypatch.setattr(module, 'EndpointSlot', slot)
+    budgets, requests = [], []
+
+    def plan(texts, profile, task):
+        budgets.append(profile.max_embed_tokens)
+        return [[{'ordinal': 0, 'start_char': 0, 'end_char': len(text), 'token_count': 10}] for text in texts]
+
+    monkeypatch.setattr(module, '_plan', plan)
+
+    async def embed(texts, **kwargs):
+        requests.append(kwargs['max_tokens'])
+        if kwargs['max_tokens'] > 64:
+            raise preparation.EmbeddingCapacityError(64)
+        return [[1., 0.] for _ in texts]
+
+    embed.lossless_passages = True
+    profile = EmbeddingConfig(provider='llama-server', model='test', dimensions=2,
+        max_embed_tokens=128, passage_tokens=32, cache_vectors=2)
+    service = module.EmbeddingService(profile, embed)
+
+    async def check():
+        await service.sets(['first'])
+        assert budgets == [128, 64]
+        await service.sets(['second'])
+        await service.sets(['third'])
+        assert requests == [128, 64, 64, 64]
+        assert budgets == [128, 64, 64, 64]
+        assert len(service.plan_cache) <= 2
+        assert sum(map(len, service.plan_cache.values())) <= profile.cache_vectors
+        await service.sets(['first'])  # An evicted source is replanned losslessly.
+        assert budgets[-1] == 64 and requests[-1] == 64
+
+    asyncio.run(check())
+
+
 def test_native_passages_subdivide_without_compression(monkeypatch):
     import embedder.embedding_service as embedding_service
     from bot_config import EmbeddingConfig

@@ -153,13 +153,13 @@ class TUIRuntime:
 
     async def call_api(self, **kwargs) -> str:
         from bot_config import config_scope
-        from scheduling import scheduler_for
+        from scheduling import observed_inference
         with config_scope(self.settings):
             if self.turn_metadata:
-                kwargs.setdefault('log_context', self.turn_metadata)
+                kwargs['log_context'] = {**self.turn_metadata, **(kwargs.get('log_context') or {})}
                 kwargs.setdefault('conversation_id', self.turn_metadata.get('channel_id'))
-            async with scheduler_for(self).inference():
-                return await self._api.call_api(**kwargs)
+            async with observed_inference(self, kwargs) as request_kwargs:
+                return await self._api.call_api(**request_kwargs)
 
     @property
     def turn_metadata(self):
@@ -218,7 +218,10 @@ class TUIRuntime:
         self.prompt_formats, self.system_prompts = prompt_formats, system_prompts
         self.cache = CacheManager(self._agent_name)
         self.surface_gateway = LocalSurfaces(self.environment, self)
+        from tools.selves.service import SelfService
+        self.self_service = SelfService(self, memory_index, prompt_formats, system_prompts)
         with config_scope(self.settings):
+            await self.self_service.start()
             if self.settings.spike.enabled:
                 self._spike = SpikeProcessor(self, memory_index, self.cache.get_cache_dir("spike"))
                 await self._spike.initialize()
@@ -244,6 +247,8 @@ class TUIRuntime:
 
     async def close(self):
         from turns import coordinator_for
+        if getattr(self, 'self_service', None):
+            await self.self_service.stop()
         await coordinator_for(self).close()
         for processor in (self.dmn_processor, self.reading_processor):
             if processor:

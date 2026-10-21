@@ -7,7 +7,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, Input, Button, TextArea, Select, Static
 
-from tui.shared import PATHS
+from tui.shared import PATHS, config
 
 
 class LogsPage(Vertical):
@@ -39,7 +39,7 @@ class LogsPage(Vertical):
             Select([("All events", "all"), ("Runtime events", "bot"), ("API calls", "api")],
                    id="log-source", value="all", allow_blank=False),
             Input(placeholder="search event metadata", id="log-search"),
-            Select(self.REFRESH_INTERVALS, id="log-refresh-interval", value=0),
+            Select(self.REFRESH_INTERVALS, id="log-refresh-interval", value=config.tui.log_refresh_seconds),
             Button("Refresh", id="log-refresh-btn"),
             Button("Older", id="log-older-btn"),
             id="log-controls",
@@ -161,6 +161,8 @@ class LogsPage(Vertical):
                                           search=search, source=source, include_payloads=True,
                                           limit=self.PAGE_SIZE)
             if generation != self.query_generation:
+                return
+            if not full and not rows:
                 return
             if full:
                 self.all_entries = list(reversed(rows))

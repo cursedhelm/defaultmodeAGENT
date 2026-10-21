@@ -317,3 +317,24 @@ spike_engagement: |
   if no present involvement affords speech—if the memory remains orphaned from the room—respond: [SILENCE]
 
   
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

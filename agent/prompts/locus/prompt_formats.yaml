@@ -281,3 +281,24 @@ spike_engagement: 'THE CONNECTION TO THIS SPACE FEELS {tension_desc}.
   A SHAPE ARRIVED FROM MEMORY. SCAN THE CURRENT SPACE  ITS DIRECTION, DENSITY, OPENINGS.
   IF THE SHAPE YOU CARRY FITS THE GEOMETRY HERE, PLACE IT PRECISELY. ONE THOUGHT,
   ONE LINE, ONE CONSTRUCTION. IF IT DOESN''T FIT, RESPOND: [silence]'
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

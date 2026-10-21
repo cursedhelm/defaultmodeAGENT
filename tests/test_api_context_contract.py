@@ -153,6 +153,51 @@ def test_loop_templates_use_explicit_assembled_context_name():
         assert "{assembled_context}" in prompt_formats[prompt_name]
 
 
+def test_relational_self_reaches_both_introduction_and_regular_foreground_context():
+    for returning in (False, True):
+        runtime = StubRuntime()
+
+        class Selves:
+            async def context_for(self, uids, hints):
+                assert uids == ['user-1'] and hints == {'user-1': 'user'}
+                return '<relational_selves>I enjoy building things with @user.</relational_selves>\n'
+
+        runtime.self_service = Selves()
+        memory = StubMemoryIndex()
+        memory.user_memories = {'user-1': [0]} if returning else {}
+        msg = NormalizedMessage(id='self-test', content='hello', author_id='user-1', author_name='user',
+            channel_id='room', channel_name='test', guild_name=None, is_dm=True, mentions_bot=True)
+        formats = {'introduction': '{assembled_context}{user_message}', 'chat_with_memory': '{assembled_context}{user_message}'}
+        with patch('agent_core._themes_memoized', return_value=''):
+            asyncio.run(process_message(msg, StubAdapter(), runtime, memory, formats, {'default_chat': 'agent {amygdala_response}'}))
+        assert runtime.call['user_content'].count('I enjoy building things with @user.') == 1
+
+
+def test_attachment_analysis_receives_relational_self():
+    from adapters.base import NormalizedAttachment
+    from agent_core import process_files
+
+    runtime = StubRuntime()
+
+    class Selves:
+        async def context_for(self, uids, hints):
+            return '<relational_selves>I explore code with @user.</relational_selves>\n'
+
+    async def read():
+        return b'print(42)'
+
+    runtime.self_service = Selves()
+    attachment = NormalizedAttachment('example.py', 'text/x-python', 9, read)
+    msg = NormalizedMessage(id='attachment-self', content='explain', author_id='user-1', author_name='user',
+        channel_id='room', channel_name='test', guild_name=None, is_dm=True, mentions_bot=True,
+        attachments=[attachment])
+    with patch('agent_core._themes_memoized', return_value=''):
+        asyncio.run(process_files(msg, StubAdapter(), runtime, StubMemoryIndex(),
+            {'analyze_file': '{assembled_context}{file_content}{user_message}'}, {'file_analysis': 'analyze {amygdala_response}'}))
+    assert 'I explore code with @user.' in runtime.call['user_content']
+    assert 'print(42)' in runtime.call['user_content']
+
+
 def test_compressed_foreground_history_never_replaces_memory_or_reflection(monkeypatch):
     from datetime import datetime, timezone
     from types import SimpleNamespace

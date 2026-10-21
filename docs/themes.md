@@ -44,15 +44,30 @@ SPIKE consumers run extraction off the event loop.
 
 Changes refresh on demand; they no longer wait for a 24-hour timer. The existing
 `refresh_interval_hours` setting remains only for expiry metadata in read-only
-snapshots. Legacy text-only theme caches are rebuilt on first use. A process
-restart rebuilds in-memory evidence so later changes can be updated incrementally.
+snapshots. Legacy text-only theme caches are rebuilt on first use.
+
+Each agent also keeps a versioned `themes/evidence.pkl` checkpoint with its
+theme rows and per-memory contribution records. It uses the existing atomic
+pickle pattern: stream to a temporary file, flush and sync it, then replace the
+previous checkpoint. Missing, corrupt or incompatible evidence falls back to
+ordinary extraction. Attention settings and extractor/checkpoint versions must
+match before loading a checkpoint.
+
+On restart, an exact source fingerprint restores global and owner rows without
+extraction or rewriting caches. The larger in-memory evidence indexes are rebuilt
+lazily from saved contributions when a later change needs them. If memory changed
+before restart, the saved evidence provides a baseline for the existing incremental
+extractor; stale rows are refreshed before use. Explicit force refresh bypasses
+persisted rows, and purging either global or owner themes removes the combined
+evidence checkpoint too.
 
 The familiar per-agent `themes.pkl` files still contain lists of labels for
 existing readers. Their metadata includes extractor version, source signature,
 distinct support, strength, and strength change from the previous extraction.
-The global previous extraction is available across restarts; owner-specific
-changes are tracked within the running process. No inference trigger is wired
-to these values yet.
+The previous global and owner rows are retained in the evidence checkpoint for
+strength comparisons across restarts. Legacy metadata supplies only the global
+baseline until the first evidence checkpoint is created. No inference trigger is
+wired to these values yet.
 
 Live theme snapshots require the particular memory index and do not refresh,
 read files, or write anything. Prompt rendering no longer uses a separate stale
@@ -64,8 +79,18 @@ On the existing LOOP corpus (41,374 memories, approximately 120 MB of text), a
 local extraction benchmark took about 75 seconds cold and 6.2 seconds after a
 posting change using retained evidence. These measurements exclude persistence
 and source-fingerprint overhead and depend on machine load. Unchanged runtime
-lookups use the revision cache. Cold extraction remains substantial for large
-corpora, so startup warming is useful.
+lookups use the revision cache. These earlier measurements predate evidence
+checkpoint persistence.
+
+An isolated 4,096-memory sample of the LOOP corpus took 8.62 seconds for the
+first build including checkpoint persistence, and 0.93 seconds for an unchanged
+restart with no extraction. A changed restart with one added memory took 5.33
+seconds, including restoring the evidence indexes and saving the updated
+checkpoint; only the new memory's phrases were recomputed. The checkpoint was
+42.3 MB. These timings are sample measurements, not full-corpus guarantees. The
+full-corpus benchmark was not run because the active system had only about
+2 GB of free commit headroom. A first run without a valid checkpoint still pays
+the cold extraction cost.
 
 Full text and posting snapshots still need memory; changed-revision processing
 still scans postings and ranks accumulated evidence. This is phrase-based

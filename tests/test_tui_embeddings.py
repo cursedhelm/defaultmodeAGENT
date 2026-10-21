@@ -129,6 +129,191 @@ def test_check_requires_actual_vectors_and_reports_model_mismatch(monkeypatch):
         asyncio.run(embeddings.check_profile(profile))
 
 
+@pytest.mark.parametrize('provider', ['llama-server', 'vllm', 'unsloth', 'openai', 'openrouter'])
+@pytest.mark.parametrize('suffix', ['', '/v1', '/v1/'])
+def test_embedding_catalogue_uses_selected_endpoint_auth_and_embedding_models(monkeypatch, provider, suffix):
+    calls = []
+    monkeypatch.setenv(provider.upper().replace('-', '_') + '_API_KEY', 'embedding-key')
+    settings = bot_config.config.providers.for_provider(provider)
+    monkeypatch.setattr(settings, 'model_list_timeout_seconds', 37)
+    monkeypatch.setattr(settings, 'require_auth', True)
+    profile = embeddings.preferred_profile().model_copy(update={
+        'provider': provider, 'api_base': 'http://embedding-host:9932/prefix' + suffix})
+    entries = [{'id': 'private-vector-alias', 'capabilities': ['embedding']},
+               {'id': 'nomic-embed-text'}, {'id': 'nomic-embed-text'}, {}, {'id': None}]
+    if provider != 'openrouter':
+        entries += [{'id': 'chat-model', 'capabilities': ['completion']},
+                    {'id': 'embed-looking-chat', 'task': 'generate'}, {'id': 'gpt-chat'}]
+    class Response:
+        status = 200
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def json(self): return {'data': entries}
+    class Session:
+        def __init__(self, **kwargs):
+            assert kwargs['headers'] == {'Authorization': 'Bearer embedding-key'}
+            assert kwargs['timeout'].total == 37
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        def get(self, url):
+            calls.append(url)
+            return Response()
+    monkeypatch.setattr(embeddings.aiohttp, 'ClientSession', Session)
+    assert asyncio.run(embeddings.list_embedding_models(profile)) == ['private-vector-alias', 'nomic-embed-text']
+    route = '/embeddings/models' if provider == 'openrouter' else '/models'
+    assert calls == ['http://embedding-host:9932/prefix/v1' + route]
+
+
+def test_ollama_embedding_catalogue_uses_native_capabilities_and_keeps_aliases(monkeypatch):
+    calls = []
+    capabilities = {'private-alias': ['embedding'], 'gemma4:latest': ['completion'],
+                    'embed-looking-chat': ['completion'], 'all-minilm:latest': None}
+    class Response:
+        status = 200
+        def __init__(self, data): self.data = data
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def json(self): return self.data
+    class Session:
+        def __init__(self, **_): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        def get(self, url):
+            calls.append(('GET', url))
+            return Response({'models': [{'name': name} for name in capabilities]})
+        def post(self, url, *, json):
+            calls.append(('POST', url))
+            supported = capabilities[json['model']]
+            return Response({'capabilities': supported} if supported is not None else {})
+    monkeypatch.setattr(embeddings.aiohttp, 'ClientSession', Session)
+    profile = embeddings.provider_profile('ollama').model_copy(update={'api_base': 'http://ollama-embeddings:11435/v1'})
+    assert asyncio.run(embeddings.list_embedding_models(profile)) == ['private-alias', 'all-minilm:latest']
+    assert calls[0] == ('GET', 'http://ollama-embeddings:11435/api/tags')
+    assert calls[1:] == [('POST', 'http://ollama-embeddings:11435/api/show')] * 4
+
+
+@pytest.mark.parametrize('provider', ['llama-server', 'vllm', 'unsloth'])
+def test_embedding_catalogue_falls_back_to_unversioned_models(monkeypatch, provider):
+    calls = []
+    monkeypatch.setenv(provider.upper().replace('-', '_') + '_API_KEY', 'embedding-key')
+    class Response:
+        def __init__(self, status): self.status = status
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def json(self): return {'data': [{'id': 'bge-m3'}]}
+    class Session:
+        def __init__(self, **_): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        def get(self, url):
+            calls.append(url)
+            return Response(404 if url.endswith('/v1/models') else 200)
+    monkeypatch.setattr(embeddings.aiohttp, 'ClientSession', Session)
+    profile = embeddings.provider_profile(provider).model_copy(update={'api_base': 'http://local-embeddings:9999'})
+    assert asyncio.run(embeddings.list_embedding_models(profile)) == ['bge-m3']
+    assert calls == ['http://local-embeddings:9999/v1/models', 'http://local-embeddings:9999/models']
+
+
+def test_unsloth_embedding_discovery_reuses_framework_loopback_auth(monkeypatch):
+    monkeypatch.setenv('UNSLOTH_API_KEY', 'unused-placeholder')
+    monkeypatch.setattr(bot_config.config.providers.unsloth, 'api_base', 'http://localhost:8888')
+    monkeypatch.setattr(bot_config.config.providers.unsloth, 'require_auth', False)
+    assert embeddings._embedding_headers(embeddings.provider_profile('unsloth')) == {
+        'Authorization': 'Bearer not-needed'}
+
+
+@pytest.mark.parametrize('provider', ['vllm', 'unsloth'])
+def test_embedding_provider_defaults_do_not_inherit_previous_model_or_endpoint(monkeypatch, provider):
+    settings = bot_config.config.providers.for_provider(provider)
+    monkeypatch.setattr(settings, 'api_base', 'http://selected-provider:9922')
+    monkeypatch.setattr(settings, 'embedding_model', None)
+    monkeypatch.setattr(settings, 'embedding_api_base', None)
+    profile = embeddings.provider_profile(provider)
+    assert profile.api_base == 'http://selected-provider:9922'
+    assert profile.model == ''
+    monkeypatch.setattr(settings, 'embedding_model', 'configured-embedding')
+    monkeypatch.setattr(settings, 'embedding_api_base', 'http://embedding-only:9933')
+    profile = embeddings.provider_profile(provider)
+    assert profile.api_base == 'http://embedding-only:9933'
+    assert profile.model == 'configured-embedding'
+
+
+def test_embedding_selector_refreshes_every_provider_and_rejects_stale_endpoint_results(tmp_path, monkeypatch):
+    from textual.app import App
+    from textual.widgets import Input, Select
+    from tui.launch_page import LaunchPage
+    from tui.shared import PATHS
+    monkeypatch.setattr(PATHS, 'root', tmp_path)
+    for name in ('_populate_bots', '_populate_apis', '_populate_dmn_apis', '_populate_reader_apis', '_scan_existing_pids'):
+        monkeypatch.setattr(LaunchPage, name, lambda *_: None)
+    calls = []
+    class TestApp(App):
+        def compose(self): yield LaunchPage()
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def models(profile):
+            calls.append((profile.provider, profile.api_base))
+            if profile.api_base == 'http://slow:9999':
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    await release.wait()
+                return ['stale-embedding']
+            if profile.api_base == 'http://offline:9999':
+                raise RuntimeError('Offline')
+            if profile.provider == 'llama-server':
+                return [profile.model]
+            return [profile.provider + '-embedding']
+        monkeypatch.setattr('tui.launch_page.list_embedding_models', models)
+        app = TestApp()
+        async with app.run_test(size=(140, 48)) as pilot:
+            page = app.query_one(LaunchPage)
+            choice = page.query_one('#embed-model-select', Select)
+            provider = page.query_one('#embed-provider', Select)
+            model = page.query_one('#embed-model', Input)
+            base = page.query_one('#embed-base', Input)
+            for name in ('llama-server', 'ollama', 'openai', 'openrouter', 'vllm', 'unsloth'):
+                provider.value = name
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                expected = embeddings.provider_profile(name)
+                assert calls[-1] == (name, expected.api_base)
+                expected_model = expected.model if name == 'llama-server' else name + '-embedding'
+                assert choice.value == model.value == expected_model
+                assert {value for value in choice._legal_values if isinstance(value, str)} == {expected_model}
+            base.value = 'http://slow:9999'
+            await pilot.pause(0.5)
+            await asyncio.wait_for(entered.wait(), 1)
+            assert choice.is_blank() and model.value == ''
+            base.value = 'http://current:9999'
+            await pilot.pause(0.5)
+            release.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert {value for value in choice._legal_values if isinstance(value, str)} == {'unsloth-embedding'}
+            assert model.value == 'unsloth-embedding'
+            base.value = 'http://offline:9999'
+            await pilot.pause(0.5)
+            await app.workers.wait_for_complete()
+            assert choice.is_blank() and model.value == ''
+            assert not any(isinstance(value, str) for value in choice._legal_values)
+            assert not choice.disabled
+            saved = embeddings.provider_profile('ollama').model_copy(update={
+                'model': 'saved-private-alias', 'api_base': 'http://saved:9999'})
+            page._set_embedding_profile(saved)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert provider.value == 'ollama'
+            assert base.value == 'http://saved:9999'
+            assert model.value == 'saved-private-alias' and choice.is_blank()
+            assert calls[-1] == ('ollama', 'http://saved:9999')
+            await page.shutdown_embedding()
+    asyncio.run(scenario())
+
+
 def test_selected_profile_updates_shared_todo_embeddings_without_reusing_old_vectors(tmp_path):
     from tools.todos.factory import create_todo_service
     seen = []
@@ -218,6 +403,9 @@ def test_launch_embedding_controls_save_check_and_config_preserves_profile(tmp_p
     async def check(profile):
         return {'available': True, 'models': [profile.model], 'dimensions': 768, 'message': 'Ready'}
     monkeypatch.setattr('tui.launch_page.check_profile', check)
+    async def models(profile):
+        return [profile.model] if profile.model else []
+    monkeypatch.setattr('tui.launch_page.list_embedding_models', models)
     class TestApp(App):
         CSS_PATH = Path(__file__).resolve().parents[1] / 'tui' / 'run_bot.css'
         def compose(self): yield LaunchPage()
@@ -251,6 +439,9 @@ def test_embedding_layout_matches_theme_and_keeps_launch_controls_visible(monkey
     from textual.app import App
     from textual.color import Color
     from tui.launch_page import LaunchPage
+    async def models(profile):
+        return [profile.model]
+    monkeypatch.setattr('tui.launch_page.list_embedding_models', models)
     for name in ('_populate_bots', '_populate_apis', '_populate_dmn_apis', '_populate_reader_apis', '_scan_existing_pids'):
         monkeypatch.setattr(LaunchPage, name, lambda *_: None)
     class LayoutApp(App):

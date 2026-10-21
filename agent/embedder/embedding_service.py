@@ -200,7 +200,54 @@ class EmbeddingService:
         self.version = 'source-passages-v2:' + PASSAGE_VERSION + ':' + EMBEDDING_PREPARATION_VERSION + ':' + hashlib.sha256(
             json.dumps(representation, sort_keys=True).encode()).hexdigest()[:24]
         self.cache = OrderedDict()
+        # Source offsets/token counts are as reusable as vectors for this fixed
+        # model/profile. Do not call /props and /tokenize again on warm recall.
+        # Keys retain hashes, not another copy of large memory source strings.
+        self.plan_cache = OrderedDict()
+        self._cached_plan_passages = 0
+        self._runtime_limit = None
         self.cache_lock = threading.Lock()
+
+    async def _plans(self, texts, profile, task, priority):
+        budget = min(profile.max_embed_tokens, profile.batch_tokens)
+        keys = [(task, budget, hashlib.sha256(text.encode()).hexdigest()) for text in texts]
+        found, missing = {}, OrderedDict()
+        with self.cache_lock:
+            for key, text in zip(keys, texts):
+                cached = self.plan_cache.get(key)
+                if cached is None:
+                    missing[key] = text
+                else:
+                    self.plan_cache.move_to_end(key)
+                    found[key] = cached
+        if missing:
+            if self.native:
+                async with EndpointSlot(profile, priority):
+                    generated = await asyncio.to_thread(_plan, list(missing.values()), profile, task)
+            else:
+                def local_plan():
+                    return [split_passages(text, min(profile.passage_tokens, max(1, profile.max_embed_tokens - 64)))
+                            for text in missing.values()]
+                generated = await asyncio.to_thread(local_plan)
+            if len(generated) != len(missing):
+                raise ValueError('Embedding planner returned an unexpected source count')
+            with self.cache_lock:
+                for key, passages in zip(missing, generated):
+                    # sets() annotates its working plans with vector-cache keys;
+                    # neither those annotations nor callers may mutate this cache.
+                    cached = tuple(dict(passage) for passage in passages)
+                    found[key] = cached
+                    previous = self.plan_cache.pop(key, ())
+                    self._cached_plan_passages -= len(previous)
+                    if len(cached) > profile.cache_vectors:
+                        continue
+                    self.plan_cache[key] = cached
+                    self._cached_plan_passages += len(cached)
+                    self.plan_cache.move_to_end(key)
+                    while self._cached_plan_passages > profile.cache_vectors:
+                        _, removed = self.plan_cache.popitem(last=False)
+                        self._cached_plan_passages -= len(removed)
+        return [[dict(passage) for passage in found[key]] for key in keys]
 
     async def vectors(self, texts, *, task='similarity'):
         """Compatibility single-vector route, using the same profile and queue.
@@ -228,14 +275,11 @@ class EmbeddingService:
         if any(not text.strip() for text in texts):
             raise ValueError('Embedding sources must be nonempty strings')
         profile = self.profile
+        with self.cache_lock:
+            if self._runtime_limit is not None:
+                profile = profile.model_copy(update={'max_embed_tokens': min(profile.max_embed_tokens, self._runtime_limit)})
         for attempt in range(2):
-            if self.native:
-                async with EndpointSlot(profile, priority):
-                    plans = await asyncio.to_thread(_plan, texts, profile, task)
-            else:
-                def local_plan():
-                    return [split_passages(text, min(profile.passage_tokens, max(1, profile.max_embed_tokens - 64))) for text in texts]
-                plans = await asyncio.to_thread(local_plan)
+            plans = await self._plans(texts, profile, task, priority)
             unique, values = OrderedDict(), {}
             for text, passages in zip(texts, plans):
                 for passage in passages:
@@ -249,7 +293,8 @@ class EmbeddingService:
                     if cached is not None:
                         values[digest] = cached
                     else:
-                        unique[digest] = (body, passage.get('token_count', count_tokens(body) + 64))
+                        cost = passage['token_count'] if 'token_count' in passage else count_tokens(body) + 64
+                        unique[digest] = (body, cost)
             limit = max_passages if max_passages is not None else profile.max_work_passages
             if len(unique) > limit:
                 raise RuntimeError(f'Embedding work budget exceeded: {len(unique)} missing passages, limit {limit}')
@@ -295,5 +340,7 @@ class EmbeddingService:
             except EmbeddingCapacityError as exc:
                 if attempt or exc.limit >= profile.max_embed_tokens:
                     raise
+                with self.cache_lock:
+                    self._runtime_limit = min(self._runtime_limit or exc.limit, exc.limit)
                 profile = profile.model_copy(update={'max_embed_tokens': exc.limit})
         raise RuntimeError('Embedding passage planning failed')

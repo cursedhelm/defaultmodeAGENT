@@ -351,9 +351,19 @@ class UserMemoryIndex:
         self.logger.info(f"mem.clear user={user_id} removed={ct}")
         self._saver.request()
     def search(self,query,k=5,user_id=None,dedup_threshold=0.95):
+        return [(hit['text'], hit['score']) for hit in self.search_owned(
+            query, k, user_id, dedup_threshold, with_owners=False)]
+
+    def search_owned(self,query,k=5,user_id=None,dedup_threshold=0.95,exclude_texts=(),with_owners=True):
+        """Snapshot ranked text, IDs and owners together, before index compaction.
+
+        Numeric IDs describe this snapshot only; callers must not dereference
+        them after awaiting another operation.
+        """
         cq=self.clean_text(query)
         user_stops=self._user_stops.get(user_id,set()) if user_id else set()
         qws=[w for w in cq.split() if w not in user_stops]
+        excluded=set(exclude_texts)
         with self._mut:
             self._check_and_reload()
             scores=Counter(); total=len([m for m in self.memories if m is not None])
@@ -379,15 +389,20 @@ class UserMemoryIndex:
             # Retrieval is bounded by candidate count, not by the original text
             # size.  Hippocampus compresses candidates for embedding and the
             # final prompt builder applies the real context-token budget.
+            owners=defaultdict(list)
+            if with_owners:
+                for uid,mids in self.user_memories.items():
+                    for mid in mids:
+                        owners[mid].append(str(uid))
             res=[]; seen=set()
             for mid,sc in sm:
                 m=self.memories[mid]
-                if m is None: continue
+                if m is None or m in excluded: continue
                 cm=self.clean_text(m); dup=False
                 for s in seen:
                     if self._calculate_similarity(cm,s)>dedup_threshold: dup=True; break
                 if not dup:
-                    res.append((m,sc)); seen.add(cm)
+                    res.append(dict(memory_id=mid,text=m,score=sc,owners=tuple(owners[mid]))); seen.add(cm)
                     if len(res)>=k: break
         self.logger.info(f"mem.search q='{query[:256]}' got={len(res)}")
         return res

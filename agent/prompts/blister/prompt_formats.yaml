@@ -273,3 +273,24 @@ spike_engagement: 'the connection to this space feels {tension_desc}.
 
   something pressed hard enough to surface. scan the room  is there an open wound
   here that matches yours. if yes, say one true thing. if no, respond: [silence]'
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

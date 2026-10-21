@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from scheduling import background_work
+from scheduling import background_work, scheduler_for
 import logging
 import re
 from collections import Counter
@@ -25,17 +25,19 @@ class ReadingProcessor:
 
     def __init__(self, bookshelf, memory_index, prompt_formats, system_prompts,
                  runtime, reader_id: str, reading_config=None):
+        from bot_config import config
+        settings = getattr(runtime, 'settings', None) or config
         if reading_config is None:
-            from bot_config import config
-            reading_config = config.reading
+            reading_config = settings.reading
         self.bookshelf = bookshelf
         self.memory_index = memory_index
         self.runtime = runtime
         self.reader_id = str(reader_id)
         self.config = reading_config
+        self.offbeat = getattr(reading_config, 'offbeat', settings.reading.offbeat)
+        self.heartbeat_seconds = settings.dmn.tick_rate
         if reading_config.tick_rate is None:
-            from bot_config import config
-            self.tick_rate = config.system.tick_rate
+            self.tick_rate = settings.system.tick_rate
         else:
             self.tick_rate = reading_config.tick_rate
         self.logger = getattr(runtime, "logger", logging.getLogger("bot.reader"))
@@ -72,7 +74,8 @@ class ReadingProcessor:
         self.task = asyncio.create_task(self._process_loop())
         self.logger.info(
             f"READER loop started: cache={self.bookshelf.root} api="
-            f"{self.config.reader_api_type or 'default'} model={self.config.reader_model or 'default'}"
+            f"{self.config.reader_api_type or 'default'} model={self.config.reader_model or 'default'} "
+            f"interval={self.tick_rate}s offbeat={self.offbeat} heartbeat={self.heartbeat_seconds}s"
         )
 
     async def stop(self) -> None:
@@ -87,7 +90,11 @@ class ReadingProcessor:
         self.logger.info("READER loop stopped")
 
     async def _process_loop(self) -> None:
-        while self.enabled:
+        async for _ in scheduler_for(self.runtime).periodic_ticks(
+            self.tick_rate, offbeat_of=self.heartbeat_seconds if self.offbeat else None,
+        ):
+            if not self.enabled:
+                break
             try:
                 if self.runtime.processing_enabled:
                     await self.process_once()
@@ -95,7 +102,6 @@ class ReadingProcessor:
                 raise
             except Exception as exc:
                 self.logger.error(f"READER cycle failed: {exc}")
-            await asyncio.sleep(self.tick_rate)
 
     def _densest_memory(self) -> str | None:
         with self.memory_index._mut:

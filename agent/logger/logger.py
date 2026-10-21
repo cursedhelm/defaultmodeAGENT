@@ -8,6 +8,16 @@ from logger.log_database import connect
 init(autoreset=True)
 
 
+def configure_transport_logging():
+    """Keep transport failures, without successful HTTP calls or SDK payload dumps.
+
+    Agent input/output previews and the authoritative SQL records are separate
+    from these library loggers and retain their complete content.
+    """
+    for name in ('httpx', 'httpcore', 'openai', 'anthropic', 'google.genai'):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 class ColoredFormatter(logging.Formatter):
     COLORS = {'DEBUG': Fore.BLUE, 'INFO': Fore.LIGHTGREEN_EX, 'WARNING': Fore.YELLOW,
               'ERROR': Fore.RED, 'CRITICAL': Fore.RED + Back.WHITE}
@@ -23,6 +33,7 @@ class BotLogger:
 
     @classmethod
     def setup_global_logging(cls, level=None, format=None):
+        configure_transport_logging()
         if cls._initialized:
             return
         from bot_config import config
@@ -43,6 +54,7 @@ class BotLogger:
         return cls._instances[bot_id]
 
     def __init__(self, bot_id=None):
+        configure_transport_logging()
         if hasattr(self, 'initialized'):
             return
         from bot_config import config

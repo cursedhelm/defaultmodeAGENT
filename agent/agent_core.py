@@ -35,6 +35,7 @@ from temporality import TemporalParser
 from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
 from tools.webSCRAPE import scrape_webpage
 from tools.anyDOCER import decode_bytes, is_document, prepare_attachment_text
+from tools.selves.service import self_context
 from dmn.attention import format_themes_for_prompt
 
 
@@ -302,6 +303,7 @@ async def process_message(
             await adapter.send(msg.channel_id, f"Error scraping URL {url}: {err}")
         assembled_context += url_ctx
         assembled_context += build_conversation_context(formatted_msgs)
+        assembled_context += await self_context(runtime, [user_id], {user_id: user_name})
 
         prompt_key = "introduction" if is_first_interaction else "chat_with_memory"
         sanitized_assembled_context = adapter.sanitize_content(assembled_context, msg)
@@ -692,6 +694,7 @@ async def process_files(
         for m in formatted_msgs:
             assembled_context += f"{m}\n"
         assembled_context += PROMPTS.conversation_close
+        assembled_context += await self_context(runtime, [user_id], {user_id: user_name})
         sanitized_assembled_context = adapter.sanitize_content(assembled_context, msg)
 
         amygdala = str(runtime.amygdala_response)

@@ -65,7 +65,13 @@ def validate_live_payload(payload: Any) -> dict:
 
 
 def endpoint_path(cache_root: os.PathLike[str] | str, bot_name: str) -> Path:
-    return Path(cache_root) / bot_name / "dmn.viz_live.json"
+    return Path(cache_root) / bot_name / 'viz' / 'live.json'
+
+
+def _descriptor_paths(cache_root, bot_name):
+    root = Path(cache_root) / bot_name
+    return (endpoint_path(cache_root, bot_name), root / 'dmn.viz_live.json', root / 'viz_live.json',
+            root / 'viz' / 'legacy' / 'dmn.viz_live.json', root / 'viz' / 'legacy' / 'viz_live.json')
 
 
 def discover_live_bot_names(cache_root: os.PathLike[str] | str) -> list[str]:
@@ -78,7 +84,7 @@ def discover_live_bot_names(cache_root: os.PathLike[str] | str) -> list[str]:
     except OSError:
         return []
     for child in children:
-        if child.is_dir() and (child / "dmn.viz_live.json").exists():
+        if child.is_dir() and any(path.exists() for path in _descriptor_paths(cache_root, child.name)[:3]):
             names.append(child.name)
     return sorted(names)
 
@@ -201,6 +207,16 @@ class VizLiveServer:
             "started_at": time.time(),
         }), encoding="utf-8")
         os.replace(temp, path)
+        # Rehome obsolete advertisements after the canonical endpoint is ready.
+        # Existing processes can still be read through the compatibility paths.
+        for legacy in _descriptor_paths(self.cache_root, self.bot_name)[1:3]:
+            if legacy.exists():
+                try:
+                    archive = path.parent / 'legacy'
+                    archive.mkdir(exist_ok=True)
+                    os.replace(legacy, archive / legacy.name)
+                except OSError:
+                    pass
 
     def stop(self) -> None:
         server, self._server = self._server, None
@@ -240,8 +256,11 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
 def load_descriptor(
     cache_root: os.PathLike[str] | str,
     bot_name: str,
+    *, path: Path | None = None,
 ) -> Optional[VizLiveDescriptor]:
-    path = endpoint_path(cache_root, bot_name)
+    if path is None:
+        return next((descriptor for candidate in _descriptor_paths(cache_root, bot_name)
+                     if (descriptor := load_descriptor(cache_root, bot_name, path=candidate)) is not None), None)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         descriptor = VizLiveDescriptor(
@@ -255,7 +274,7 @@ def load_descriptor(
     except Exception:
         return None
     if (
-        descriptor.bot_name != bot_name
+        descriptor.bot_name.casefold() != bot_name.casefold()
         or descriptor.protocol != VIZ_LIVE_PROTOCOL
         or descriptor.host not in {"127.0.0.1", "localhost", "::1"}
         or not (0 < descriptor.port < 65536)
@@ -272,9 +291,17 @@ def fetch_live_snapshot(
     response_timeout: float = 60.0,
 ) -> Optional[dict]:
     """Fetch one streamed live snapshot, returning None when no hook is live."""
-    descriptor = load_descriptor(cache_root, bot_name)
-    if descriptor is None:
-        return None
+    for path in _descriptor_paths(cache_root, bot_name):
+        descriptor = load_descriptor(cache_root, bot_name, path=path)
+        if descriptor is None:
+            continue
+        payload = _fetch_descriptor(descriptor, connect_timeout, response_timeout)
+        if payload is not None:
+            return payload
+    return None
+
+
+def _fetch_descriptor(descriptor, connect_timeout, response_timeout):
     request = json.dumps({
         "protocol": VIZ_LIVE_PROTOCOL,
         "command": "snapshot",

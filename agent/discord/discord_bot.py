@@ -358,6 +358,8 @@ def setup_bot(prompt_path=None, bot_id=None):
             processor = getattr(bot, name, None)
             if processor:
                 await processor.stop()
+        if getattr(bot, 'self_service', None):
+            await bot.self_service.stop()
         await coordinator_for(bot).close()
         await original_close()
     bot.close = _close_interactions
@@ -370,6 +372,7 @@ def setup_bot(prompt_path=None, bot_id=None):
         bot.agent_id = str(bot.user.id)
         bot.agent_name = bot.user.name
         bot.identity = bot._adapter.identity(bot.user)
+        await bot.self_service.start()
 
         bot.dmn_processor.logger = bot.logger
         async def _start_spike_and_dmn():
@@ -383,9 +386,8 @@ def setup_bot(prompt_path=None, bot_id=None):
             bot.track_task(bot.loop.create_task(bot.reading_processor.start()))
             bot.logger.info('READER processor starting')
 
-        # Warm the global theme cache off the request path. No-op when the
-        # pickle already exists; on a cold corpus this moves full trigram
-        # extraction off the first user's message.
+        # Restore validated persisted themes, or warm missing/changed evidence,
+        # off the request path before the first user's context needs it.
         async def _warm_themes():
             count = await asyncio.to_thread(warm_theme_cache, memory_index)
             bot.logger.info(f"Theme cache warmed: {count} themes")
@@ -672,13 +674,13 @@ if __name__ == "__main__":
     bot.api_worker = api_worker
     async def _call_api(**kwargs):
         from turns import coordinator_for
-        from scheduling import scheduler_for
+        from scheduling import observed_inference
         metadata = coordinator_for(bot).metadata
         if metadata:
-            kwargs.setdefault('log_context', metadata)
+            kwargs['log_context'] = {**metadata, **(kwargs.get('log_context') or {})}
             kwargs.setdefault('conversation_id', metadata.get('channel_id'))
-        async with scheduler_for(bot).inference():
-            return await api_worker.call_api(**kwargs)
+        async with observed_inference(bot, kwargs) as request_kwargs:
+            return await api_worker.call_api(**request_kwargs)
     bot.call_api = _call_api
     bot.update_api_temperature = private_api.update_api_temperature
     bot.update_api_top_p = private_api.update_api_top_p
@@ -699,6 +701,8 @@ if __name__ == "__main__":
             bot.cache.get_cache_dir('bookshelf'), config.bookshelf,
             private_api.get_embeddings, bot.logger, embedding_config=config.embedding,
         )
+    from tools.selves.service import SelfService
+    bot.self_service = SelfService(bot, bot.memory_index, bot.prompt_formats, bot.system_prompts)
     # Initialize DMN processor after API client is attached
     bot.dmn_processor = DMNProcessor(
         memory_index=bot.memory_index,

@@ -264,7 +264,8 @@ def query_records(path, bot_id, *, after_id=None, before_id=None, source='all',
             clauses.append(f'{field}{operator}?')
             parameters.append(value)
     if source != 'all':
-        clauses.append("source='api'" if source == 'api' else "source<>'api'")
+        clauses.append("(source='api' OR component='inference')" if source == 'api'
+                       else "(source<>'api' AND component<>'inference')")
     if search:
         clauses.append("(message LIKE ? ESCAPE '\\' OR event_type LIKE ? ESCAPE '\\' OR attributes_json LIKE ? ESCAPE '\\')")
         term = '%' + search.replace('\\','\\\\').replace('%','\\%').replace('_','\\_') + '%'

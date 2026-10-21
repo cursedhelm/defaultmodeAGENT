@@ -139,7 +139,8 @@ async def get_or_create_hippocampus(bot):
         profile = config.embedding.model_copy(deep=True)
         bot._hippocampus = Hippocampus(HippocampusConfig(
             embedding_provider=profile.provider, embedding_model=profile.model,
-            blend_factor=config.persona.reranking_blend_factor), embedding_config=profile)
+            blend_factor=config.persona.reranking_blend_factor),
+            logger=getattr(bot, 'logger', None), embedding_config=profile)
     return bot._hippocampus
 
 

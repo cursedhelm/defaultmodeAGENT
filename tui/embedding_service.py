@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
-from bot_config import EmbeddingConfig
+from bot_config import EmbeddingConfig, config
 from embedder.embedding_preparation import embedding_model_limit
 
 
@@ -18,6 +18,17 @@ def preferred_profile() -> EmbeddingConfig:
     return EmbeddingConfig(enabled=True, provider='llama-server',
         model='unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL',
         api_base='http://127.0.0.1:9931', dimensions=None, max_embed_tokens=2048)
+
+
+def provider_profile(provider: str) -> EmbeddingConfig:
+    settings = config.providers.for_provider(provider)
+    profile = preferred_profile() if provider == 'llama-server' else EmbeddingConfig(
+        enabled=True, provider=provider, model='', dimensions=None,
+        api_base=settings.api_base or ('https://api.openai.com/v1' if provider == 'openai' else ''),
+        max_embed_tokens=160 if provider == 'ollama' else 2048)
+    return profile.model_copy(update={
+        'model': settings.embedding_model or profile.model,
+        'api_base': settings.embedding_api_base or profile.api_base})
 
 
 def load_profile(cache_dir: Path, bot_name: str) -> EmbeddingConfig:
@@ -46,22 +57,92 @@ def validate_endpoint(base: str):
     return parsed
 
 
+def _embedding_model(entry: dict) -> bool:
+    """Prefer advertised capabilities; recognize common names on older servers."""
+    tasks = {'embed', 'embedding', 'embeddings', 'feature-extraction', 'text-embedding'}
+    capabilities = entry.get('capabilities')
+    if isinstance(capabilities, list):
+        return bool(tasks.intersection(capabilities))
+    if isinstance(capabilities, dict) and capabilities:
+        return any(capabilities.get(task) for task in tasks)
+    task = entry.get('task') or entry.get('pipeline_tag')
+    if isinstance(task, str):
+        return task.lower() in tasks
+    model = entry['id'].lower()
+    return any(name in model for name in ('embed', 'minilm', 'bge-', 'bge_', 'e5-', 'gte-'))
+
+
+def _embedding_ids(entries: list[dict], provider: str) -> list[str]:
+    return list(dict.fromkeys(entry['id'] for entry in entries
+                             if provider == 'openrouter' or _embedding_model(entry)))
+
+
+def _embedding_headers(profile: EmbeddingConfig) -> dict:
+    from api_client import get_api_config
+    key = get_api_config(profile.provider).api_key
+    return {'Authorization': f'Bearer {key}'} if key else {}
+
+
+async def _model_catalogue(session, profile: EmbeddingConfig) -> list[dict]:
+    base = profile.api_base.rstrip('/').removesuffix('/v1')
+    if profile.provider == 'ollama':
+        async with session.get(base + '/api/tags') as response:
+            if response.status != 200:
+                raise RuntimeError(f'Model discovery failed ({response.status})')
+            data = (await response.json()).get('models', [])
+        entries = [dict(item, id=item.get('name') or item.get('model'))
+                   for item in data if isinstance(item, dict) and (item.get('name') or item.get('model'))]
+        semaphore = asyncio.Semaphore(4)
+        async def capabilities(entry):
+            async with semaphore:
+                try:
+                    async with session.post(base + '/api/show', json={'model': entry['id']}) as response:
+                        if response.status == 200:
+                            entry.update(await response.json())
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    pass
+        await asyncio.gather(*(capabilities(entry) for entry in entries))
+        return entries
+    endpoints = ['/v1/embeddings/models'] if profile.provider == 'openrouter' else ['/v1/models']
+    if profile.provider in {'llama-server', 'vllm', 'unsloth'}:
+        endpoints.append('/models')
+    for endpoint in endpoints:
+        async with session.get(base + endpoint) as response:
+            if response.status in (404, 405) and endpoint != endpoints[-1]:
+                continue
+            if response.status != 200:
+                raise RuntimeError(f'Model discovery failed ({response.status})')
+            data = (await response.json()).get('data', [])
+        return [entry for entry in data if isinstance(entry, dict)
+                and isinstance(entry.get('id'), str) and entry['id']]
+    return []
+
+
+async def list_embedding_models(profile: EmbeddingConfig) -> list[str]:
+    """Discover only at the embedding endpoint, independently of chat catalogues."""
+    validate_endpoint(profile.api_base)
+    timeout = config.providers.for_provider(profile.provider).model_list_timeout_seconds
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout),
+                                     headers=_embedding_headers(profile)) as session:
+        return _embedding_ids(await _model_catalogue(session, profile), profile.provider)
+
+
 async def check_profile(profile: EmbeddingConfig) -> dict:
     """A successful vector request, not merely an open port, establishes readiness."""
     validate_endpoint(profile.api_base)
     base = profile.api_base.rstrip('/')
     base = base if base.endswith('/v1') else base + '/v1'
-    key = os.getenv(profile.provider.upper().replace('-', '_') + '_API_KEY')
-    headers = {'Authorization': f'Bearer {key}'} if key else {}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), headers=headers) as session:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15),
+                                     headers=_embedding_headers(profile)) as session:
         models = []
+        advertised = []
         try:
-            async with session.get(base + '/models') as response:
-                if response.status == 200:
-                    models = [item['id'] for item in (await response.json()).get('data', [])]
-        except (aiohttp.ClientError, asyncio.TimeoutError):
+            entries = await _model_catalogue(session, profile)
+            advertised = [entry['id'] for entry in entries]
+            models = _embedding_ids(entries, profile.provider)
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
             pass
-        if models and profile.model not in models:
+        if advertised and profile.model not in advertised:
             return {'available': False, 'models': models,
                     'message': 'Selected model is not advertised here; choose a model from the list.'}
         async with session.post(base + '/embeddings', json={
@@ -96,7 +177,7 @@ def serve_command(profile: EmbeddingConfig) -> list[str]:
     budget = min(profile.max_embed_tokens, embedding_model_limit(profile.hf_repo) or profile.max_embed_tokens)
     return [executable, *args, '-hf', profile.hf_repo, '--embedding', '--host', parsed.hostname,
             '--port', str(parsed.port or 80), '--batch-size', str(budget), '--ubatch-size', str(budget),
-            '--ctx-size', str(budget), '--parallel', '1', '--alias', profile.model]
+            '--ctx-size', str(budget), '--parallel', '1', '--log-verbosity', '2', '--alias', profile.model]
 
 
 class EmbeddingServer:

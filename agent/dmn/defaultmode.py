@@ -1,5 +1,5 @@
 import asyncio
-from scheduling import background_work
+from scheduling import background_work, scheduler_for
 import random
 from collections import defaultdict
 import logging
@@ -10,6 +10,7 @@ from chunker import truncate_middle, clean_response
 from context import fit_ranked_entries
 from temporality import TemporalParser
 from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
+from tools.selves.service import self_context
 from fuzzywuzzy import fuzz
 try:
     from tools.chronpression import chronomic_filter as _chronomic_filter
@@ -56,7 +57,8 @@ class DMNProcessor:
         # Load DMN configuration
         if dmn_config is None:
             from bot_config import config
-            dmn_config = config.dmn
+            settings = getattr(runtime, 'settings', None) or config
+            dmn_config = settings.dmn
         # Operational settings
         self.tick_rate = dmn_config.tick_rate
         self.enabled = False
@@ -102,7 +104,7 @@ class DMNProcessor:
         if not self.enabled:
             self.enabled = True
             self.task = asyncio.create_task(self._process_loop())
-            self.logger.info("DMN processing loop started")
+            self.logger.info(f"DMN processing loop started: heartbeat={self.tick_rate}s")
 
     async def stop(self):
         """Stop the DMN processing loop."""
@@ -124,14 +126,15 @@ class DMNProcessor:
         self.logger.info(f"Updated amygdala arousal to {intensity} (temperature: {self.temperature})")
 
     async def _process_loop(self):
-        """Main DMN processing loop."""
-        while self.enabled:
+        """Run one episode per shared heartbeat, skipping missed beats."""
+        async for _ in scheduler_for(self.runtime).periodic_ticks(self.tick_rate):
+            if not self.enabled:
+                break
             try:
                 if self.runtime.processing_enabled:
                     await self._generate_thought()
             except Exception as e:
                 self.logger.error(f"Error in DMN thought generation: {str(e)}")
-            await asyncio.sleep(self.tick_rate)
 
     def _select_random_memory(self):
         """Select a random memory based on contextual weights."""
@@ -203,6 +206,7 @@ class DMNProcessor:
     @background_work('runtime')
     async def _generate_thought(self):
         """Generate new thought through memory combination and insight generation."""
+        self.temporal_parser = TemporalParser(reference_time=datetime.now())
         max_retries = 8
         from_pending = False
         for attempt in range(max_retries):
@@ -416,6 +420,11 @@ class DMNProcessor:
             lambda m: f"({self.temporal_parser.get_temporal_expression(datetime.strptime(f'{m.group(1)}:{m.group(2)} {m.group(3)}', '%H:%M %d/%m/%y')).base_expression})", 
             seed_memory)
 
+        memory_context += await self_context(self.runtime, [user_id], {user_id: user_name})
+        selves = getattr(self.runtime, 'self_service', None)
+        if selves and selves.config.enabled:
+            memory_context = await selves.prompt_text(memory_context, [user_id], {user_id: user_name})
+            temporally_parsed_seed_memory = await selves.prompt_text(temporally_parsed_seed_memory, [user_id], {user_id: user_name})
         rendered_user_content = self.prompt_formats['generate_dmn_thought'].format(
             memory_text=memory_context,
             seed_memory=temporally_parsed_seed_memory,
@@ -459,6 +468,7 @@ class DMNProcessor:
             str(self.amygdala_response)
         )
         try:
+            thinking_traces = []
             if self.use_chronpression and _chronomic_filter is not None:
                 chron_compression = 0.5 + intensity_norm * (self.chron_compression_max - 0.5)
                 raw_texts = seed_memory + "\n\n" + "\n\n".join(m for m, _ in related_memories)
@@ -469,7 +479,8 @@ class DMNProcessor:
                 api_kwargs = {
                     'user_content': rendered_user_content,
                     'system_prompt': system_prompt,
-                    'temperature': self.temperature
+                    'temperature': self.temperature,
+                    'log_context': {'flow': 'dmn'},
                 }
 
                 # Only add overrides if they're actually set
@@ -480,13 +491,29 @@ class DMNProcessor:
 
                 new_thought = await self.runtime.call_api(**api_kwargs)
                 new_thought, thinking_traces = separate_thinking_traces(new_thought)
-                await store_thinking_traces(
-                    self.memory_index,
-                    user_id,
-                    user_name,
-                    thinking_traces,
-                )
                 new_thought = clean_response(new_thought)
+
+            self.logger.log({'event': 'dmn_generation_completed', 'user_id': user_id,
+                             'generated_thought': new_thought,
+                             'generation_method': 'chronpression' if self.use_chronpression else 'api'})
+            # Freeze owner/evidence before insertion, then persist the reflection
+            # and outbox. A second model call must not hold ordinary memory hostage.
+            selves = getattr(self.runtime, 'self_service', None)
+            self_episode = None
+            if selves and (not self.use_chronpression or selves.config.include_chronpression):
+                try:
+                    overrides = {}
+                    if self.dmn_api_type:
+                        overrides['api_type_override'] = self.dmn_api_type
+                    if self.dmn_model:
+                        overrides['model_override'] = self.dmn_model
+                    self_episode = await selves.prepare(new_thought, api_overrides=overrides)
+                except Exception as error:
+                    self.logger.error(f'DMN self consolidation failed: {error}')
+                    self.logger.log({'event': 'self_consolidation_error', 'error': str(error)})
+            elif selves:
+                self.logger.log({'event': 'self_consolidation_skipped', 'reason': 'chronpression_not_enabled'})
+            await store_thinking_traces(self.memory_index, user_id, user_name, thinking_traces)
             
             # Gather unique users from related memories
             memory_users = set()
@@ -512,7 +539,16 @@ class DMNProcessor:
                 timestamp=timestamp, thought=new_thought,
             )
             # Store memory without metadata
-            await self.memory_index.add_memory_async(user_id, thought_memory)
+            stored = False
+            if self_episode:
+                try:
+                    await selves.enqueue(self_episode, memory_owner=str(user_id), memory_text=thought_memory)
+                    stored = True
+                except Exception as error:
+                    self.logger.log({'event': 'self_consolidation_error', 'error': str(error),
+                                     'episode_id': self_episode.id})
+            if not stored:
+                await self.memory_index.add_memory_async(user_id, thought_memory)
 
             # Spend decay_rate of the encountered overlap weight, without seed wear
             # or per-term random draws. Unique neighbour associations remain intact.

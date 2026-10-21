@@ -108,10 +108,8 @@ class AgentManagerApp(App):
     def push_console(self, text: str):
         """Push a message to the console bar."""
         label = self.query_one("#console-bar", Label)
-        # Show last message, truncated to one line
+        # Show the last message on one line without a character limit.
         clean = text.replace("\n", " ").strip()
-        if len(clean) > 200:
-            clean = clean[:200] + "..."
         label.update(f"[dim]{clean}[/dim]")
 
     def update_global_status(self):

@@ -67,6 +67,36 @@ def fingerprint(snapshot, settings):
     return digest.hexdigest()
 
 
+def _update_evidence(record, direction, docs, evidence):
+    key, document, contributions, scopes = record
+    for scope in scopes:
+        count = docs.setdefault(scope, Counter())
+        count[document] += direction
+        if count[document] <= 0:
+            del count[document]
+        scoped = evidence.setdefault(scope, {})
+        for phrase, strength in contributions.items():
+            supported = scoped.setdefault(phrase, {})
+            votes = supported.setdefault(document, Counter())
+            votes[strength] += direction
+            if votes[strength] <= 0:
+                del votes[strength]
+            if not votes:
+                del supported[document]
+            if not supported:
+                del scoped[phrase]
+
+
+def restore_records(records):
+    """Recreate disposable indexes from one persisted copy of each contribution."""
+    document_cache, docs, evidence = {}, {}, {}
+    for record in records.values():
+        key, document, contributions, scopes = record
+        document_cache[key[0]] = (key, document, contributions)
+        _update_evidence(record, 1, docs, evidence)
+    return document_cache, {'records': records, 'docs': docs, 'evidence': evidence}
+
+
 def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=None, aggregates=None):
     """Return ranked evidence for global and owner-specific themes in one pass."""
     memories = snapshot.get("memories", [])
@@ -87,25 +117,6 @@ def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=
     records = aggregates.setdefault("records", {})
     document_cache = {} if document_cache is None else document_cache
     stop_key = frozenset(stopwords)
-
-    def update(record, direction):
-        key, document, contributions, scopes = record
-        for scope in scopes:
-            count = docs.setdefault(scope, Counter())
-            count[document] += direction
-            if count[document] <= 0:
-                del count[document]
-            scoped = evidence.setdefault(scope, {})
-            for phrase, strength in contributions.items():
-                supported = scoped.setdefault(phrase, {})
-                votes = supported.setdefault(document, Counter())
-                votes[strength] += direction
-                if votes[strength] <= 0:
-                    del votes[strength]
-                if not votes:
-                    del supported[document]
-                if not supported:
-                    del scoped[phrase]
 
     for mid, weights in surviving.items():
         text = memories[mid]
@@ -130,12 +141,12 @@ def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=
                     contributions[phrase] = strength
             document_cache[text] = (key, document, contributions)
         if previous is not None:
-            update(previous, -1)
+            _update_evidence(previous, -1, docs, evidence)
         record = (key, document, contributions, scopes)
         records[mid] = record
-        update(record, 1)
+        _update_evidence(record, 1, docs, evidence)
     for mid in records.keys() - surviving.keys():
-        update(records.pop(mid), -1)
+        _update_evidence(records.pop(mid), -1, docs, evidence)
     active_texts = {record[0][0] for record in records.values()}
     for text in document_cache.keys() - active_texts:
         del document_cache[text]

@@ -38,7 +38,7 @@ class ProviderSettings(PersistableModel):
     require_auth: bool = False
     timeouts: RequestTimeoutConfig = Field(default_factory=RequestTimeoutConfig)
     model_list_timeout_seconds: float = Field(default=30, gt=0, le=300, description="Timeout for model discovery, including cold server catalogue scans")
-    model_list_cache_seconds: float = Field(default=60, ge=0, le=3600, description="Reuse discovered llama-server models across TUI selectors; zero disables caching")
+    model_list_cache_seconds: float = Field(default=60, ge=0, le=3600, description="Reuse discovered llama-server and Unsloth models across TUI selectors; zero disables caching")
     embedding_model: str | None = None
     embedding_api_base: str | None = None
     sampling: SamplingConfig = Field(default_factory=SamplingConfig)
@@ -158,7 +158,7 @@ class AttentionConfig(BaseModel):
 
 class DMNConfig(BaseModel):
     """DMN configuration"""
-    tick_rate: int = Field(default=240, description="Time between thought generations in seconds")
+    tick_rate: int = Field(default=240, ge=1, description="DMN heartbeat period in seconds; missed beats are skipped while a cycle is queued or running")
     temperature: float = Field(default=0.7, description="Base creative temperature")
     temperature_max: float = Field(default=1.8)
     combination_threshold: float = Field(default=0.2, description="Minimum relevance score for memory combinations")
@@ -215,6 +215,18 @@ class DMNConfig(BaseModel):
             "thin_p_max": 0.4,
         }
     })
+
+class SelfConsolidationConfig(BaseModel):
+    """Optional relational identity derived from DMN reflections."""
+    enabled: bool = Field(default=False)
+    top_k: int = Field(default=16, ge=1, le=100)
+    similarity_threshold: float = Field(default=0.2, ge=0, le=1)
+    context_tokens: int = Field(default=4096, ge=256)
+    document_tokens: int = Field(default=1024, ge=64)
+    temperature: float = Field(default=0.3, ge=0, le=2)
+    include_chronpression: bool = Field(default=False, description="Allow a model consolidation turn after local DMN distillation")
+    retry_seconds: float = Field(default=240, ge=1, description="Retry pending self consolidation after an error or processing pause")
+
 
 class SpikeConfig(BaseModel):
     """Spike processor configuration - handles orphaned memory outreach"""
@@ -305,6 +317,7 @@ class ReadingConfig(BaseModel):
     """Background READER loop, independently routable from chat and DMN."""
     enabled: bool = Field(default=True)
     tick_rate: int | None = Field(default=None, ge=1, description='Optional READER-specific override; otherwise use system.tick_rate.')
+    offbeat: bool = Field(default=True, description='Schedule READER halfway between DMN beats; round the reading interval up to whole DMN periods and skip missed ticks')
     reader_api_type: str | None = Field(default=None)
     reader_model: str | None = Field(default=None)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
@@ -376,6 +389,7 @@ class PromptSchema(BaseModel):
         "spike_action_reflection": {"agent_name", "amygdala_response", "themes"},
         "bookshelf_selection": {"amygdala_response", "themes"},
         "reading_reflection": {"amygdala_response", "themes"},
+        "self_consolidation": {"agent_name", "user_name", "amygdala_response"},
         "attention_triggers": set(),
     }
     required_formats: ClassVar[Dict[str, Set[str]]] = {
@@ -395,6 +409,7 @@ class PromptSchema(BaseModel):
         "spike_action_reflection": {"memory", "action_context", "result_context", "grounding_context", "timestamp"},
         "bookshelf_choose_book": {"curiosity_seed", "candidate_books", "timestamp"},
         "reading_reflection": {"book_metadata", "position", "section_text", "memory_context", "prior_reading_context", "timestamp"},
+        "self_consolidation": {"agent_name", "user_name", "current_self", "reflection", "associated_memories", "timestamp"},
     }
 
 
@@ -412,6 +427,7 @@ class InteractionConfig(BaseModel):
     completed_turns: int = Field(default=2048, ge=1)
     max_pending_turns: int = Field(default=64, ge=1)
     pause_background_during_foreground: bool = Field(default=True, description="Defer background cognition while foreground turns are queued or active; finish any inference already running")
+    inference_log_interval_seconds: float = Field(default=30, ge=0, description="Elapsed-time log interval for queued/running inference; 0 disables periodic updates")
     turn_timeout_seconds: float | None = Field(default=None, gt=0, description="Whole-turn deadline in seconds; null lets inference finish")
     principal_aliases: Dict[str, str] = Field(default_factory=dict)
     bridge_routes: list[BridgeRouteConfig] = Field(default_factory=list)
@@ -429,11 +445,18 @@ class InteractionConfig(BaseModel):
 
 class TUIConfig(BaseModel):
     """Local room dispatch and managed media limits."""
+    log_refresh_seconds: Literal[0, 5, 10, 30] = Field(default=5, description="Logs page refresh interval; 0 starts with automatic refresh off")
     max_chain_turns: int = Field(default=12, ge=1, le=100)
     max_chain_depth: int = Field(default=8, ge=1, le=100)
     max_pending_turns: int = Field(default=64, ge=1)
     turn_timeout_seconds: float | None = Field(default=None, gt=0, description="Local turn deadline in seconds; null lets inference finish")
     max_attachment_bytes: int = Field(default=100 * 1024 * 1024, ge=1)
+
+
+class VizConfig(BaseModel):
+    """Limits for disposable visualization files."""
+    projection_cache_entries: int = Field(default=8, ge=1, le=100)
+    projection_cache_max_mb: int = Field(default=64, ge=1, le=4096)
 
 
 class BotConfig(BaseModel):
@@ -451,11 +474,13 @@ class BotConfig(BaseModel):
     logging: LogConfig = Field(default_factory=LogConfig)
     attention: AttentionConfig = Field(default_factory=AttentionConfig)
     dmn: DMNConfig = Field(default_factory=DMNConfig)
+    self_consolidation: SelfConsolidationConfig = Field(default_factory=SelfConsolidationConfig)
     spike: SpikeConfig = Field(default_factory=SpikeConfig)
     todo: TodoConfig = Field(default_factory=TodoConfig)
     bookshelf: BookshelfConfig = Field(default_factory=BookshelfConfig)
     reading: ReadingConfig = Field(default_factory=ReadingConfig)
     tui: TUIConfig = Field(default_factory=TUIConfig)
+    viz: VizConfig = Field(default_factory=VizConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
 
 # Existing Discord processes use the default; local agent tasks use snapshots.

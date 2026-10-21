@@ -335,3 +335,24 @@ spike_engagement: "<orphan>\n{memory}\n</orphan>\n\n{location} {timestamp}  \n\n
   {memory_context}\n</memories>\n\n<surface>\n{conversation_context}\n</surface>\n\
   \nthe connection feels {tension_desc}.\n\nif something wants to be said here, say\
   \ it.\nif nothing fits, respond: [silence]"
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

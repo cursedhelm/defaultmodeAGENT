@@ -2,7 +2,7 @@
 
 The agent's memory pickle remains authoritative.  This module only snapshots
 that schema, builds a sparse graph from surviving postings, and persists
-disposable derived data under ``viz_cache``.
+disposable derived data under ``viz``.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from tui.shared import (
     build_tfidf_vectors,
     load_memory_cache,
     tokenize,
+    _legacy_viz_cache_dir,
 )
 from dmn.viz_live import (
     discover_live_bot_names,
@@ -137,7 +138,7 @@ def _graph_fingerprint(bot_name: str, source_key: str) -> str:
 
 
 def _graph_paths(bot_name: str, source_key: str) -> tuple[Path, Path]:
-    root = PATHS.cache_dir / bot_name / "viz_cache"
+    root = _legacy_viz_cache_dir(bot_name)
     fp = _graph_fingerprint(bot_name, source_key)
     return root / f"graph-{fp}.pkl", root / f"graph-{fp}.sparse.npz"
 
@@ -438,20 +439,15 @@ def save_graph_cache(graph: VizGraph) -> bool:
     """Persist disposable graph data; never writes the memory source pickle."""
     if not graph.source_key.startswith("disk:"):
         return False
-    meta_path, sparse_path = _graph_paths(graph.bot_name, graph.source_key)
+    meta_path = PATHS.cache_dir / graph.bot_name / 'viz' / 'graph.pkl'
+    meta_tmp = None
     try:
-        from scipy.sparse import save_npz
-
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         token = f"{os.getpid()}-{threading.get_ident()}"
-        sparse_tmp = sparse_path.with_name(
-            sparse_path.stem + f".{token}.tmp.npz"
-        )
         meta_tmp = meta_path.with_name(meta_path.name + f".{token}.tmp")
         # This cache optimizes latency, not storage. Uncompressed sparse arrays
         # are materially faster to save/load and remain much smaller than the
         # canonical pickle because raw postings are not duplicated.
-        save_npz(str(sparse_tmp), graph.sparse, compressed=False)
         with meta_tmp.open("wb") as fh:
             pickle.dump({
                 "version": GRAPH_CACHE_VERSION,
@@ -462,24 +458,48 @@ def save_graph_cache(graph: VizGraph) -> bool:
                 "owners": graph.owners,
                 "terms": graph.terms,
                 "raw_magnitudes": graph.raw_magnitudes,
+                "sparse": graph.sparse,
             }, fh, protocol=5)
-        os.replace(sparse_tmp, sparse_path)
         os.replace(meta_tmp, meta_path)
-        # Only the latest disk-derived base graph is useful. Coordinates are
-        # independently keyed, while stale base graphs can be very large.
-        for pattern in ("graph-*.pkl", "graph-*.sparse.npz"):
-            for old_path in meta_path.parent.glob(pattern):
-                if old_path not in (meta_path, sparse_path):
-                    try:
-                        old_path.unlink()
-                    except OSError:
-                        pass
         return True
     except Exception:
         return False
+    finally:
+        if meta_tmp is not None:
+            try:
+                meta_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_cached_graph(
+    bot_name: str,
+    *,
+    allow_stale: bool = False,
+) -> Optional[VizGraph]:
+    """Load the single graph file, accepting the old pair during migration."""
+    source_key = _disk_source_key(bot_name)
+    try:
+        with (PATHS.cache_dir / bot_name / 'viz' / 'graph.pkl').open('rb') as stream:
+            meta = pickle.load(stream)
+        if meta.get('version') == GRAPH_CACHE_VERSION and meta.get('bot_name') == bot_name:
+            cached_key = str(meta.get('source_key', ''))
+            stale = cached_key != source_key
+            if not stale or allow_stale:
+                return VizGraph(bot_name=bot_name, memory_ids=meta['memory_ids'], texts=meta['texts'],
+                    owners=meta['owners'], sparse=meta['sparse'], terms=meta['terms'],
+                    raw_magnitudes=meta['raw_magnitudes'], source_key=cached_key,
+                    source_label='derived cache (stale)' if stale else 'derived cache',
+                    themes=load_theme_snapshot(bot_name), derived_cached=True, stale=stale)
+    except Exception:
+        pass
+    graph = _load_legacy_graph(bot_name, allow_stale=allow_stale)
+    if graph is not None:
+        save_graph_cache(graph)
+    return graph
+
+
+def _load_legacy_graph(
     bot_name: str,
     *,
     allow_stale: bool = False,
@@ -493,7 +513,7 @@ def load_cached_graph(
         if current_meta.exists() and current_sparse.exists():
             meta_path, sparse_path = current_meta, current_sparse
     if meta_path is None and allow_stale:
-        root = PATHS.cache_dir / bot_name / "viz_cache"
+        root = _legacy_viz_cache_dir(bot_name)
         try:
             candidates = sorted(
                 root.glob("graph-*.pkl"),

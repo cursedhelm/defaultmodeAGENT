@@ -46,7 +46,7 @@ Captures `stdout`/`stderr` writes and routes them to the status bar `#console-ba
 |--------|---------|
 | `compose()` | Builds status bar, `TabbedContent` with 5 panes, console bar, footer |
 | `on_mount()` | Redirects `sys.stdout` and `sys.stderr` to `_TextRedirector` |
-| `push_console(text)` | Updates console bar with last message (truncated to 200 chars) |
+| `push_console(text)` | Updates console bar with the last message on one line, without a character limit |
 | `update_global_status()` | Syncs status bar with `STATE.selected_bot/api/model` and running count |
 | `action_quit()` | Restores streams, sends interrupt to all running instances, exits |
 | `action_tab_*()` | Tab switching for keys 1–5 |
@@ -142,7 +142,7 @@ STATE = AppState()     # Singleton app state
 |----------|---------|
 | `get_default_model(api)` | Returns default model for a provider via `get_api_config()` |
 | `get_api_env_key(api)` | Maps provider name → environment variable key |
-| `check_api_available(api)` | Returns `True` if the required env var is set (Ollama always true) |
+| `check_api_available(api)` | Checks required credentials; local Unsloth needs no key unless `require_auth` is enabled |
 | `get_models_for_api(api)` | Dispatches to provider-specific lister; suppresses stdout/stderr |
 
 **Model listers:**
@@ -150,11 +150,20 @@ STATE = AppState()     # Singleton app state
 | Function | Provider | Notes |
 |----------|----------|-------|
 | `list_ollama_models()` | Ollama | Runs `ollama list` CLI |
+| `list_llama_server_models()` | llama-server | Queries `/v1/models`, with `/models` fallback; shares a cached catalogue across selectors |
 | `list_openai_models()` | OpenAI | Filters for gpt/o1/o3/o4 |
 | `list_anthropic_models()` | Anthropic | Falls back to hardcoded list on error |
 | `list_vllm_models()` | vLLM | Queries `VLLM_API_BASE/v1/models` |
+| `list_unsloth_models()` | Unsloth | Queries `/v1/models`, with `/models` fallback; uses the same authentication rules as inference |
 | `list_openrouter_models()` | OpenRouter | Returns up to 10 free + 10 paid |
 | `list_gemini_models()` | Google Gemini | Filters for `generateContent` capability |
+
+llama-server and Unsloth discovery use their provider's `model_list_timeout_seconds`
+(default 30 seconds) and `model_list_cache_seconds` (default 60 seconds; zero
+disables caching) in `agent/bot_config.py`. The first Unsloth catalogue scan can
+take longer than five seconds. Successful results are shared across Launch, DMN,
+Reader and Chat selectors. If discovery fails, the TUI warns and labels the
+configured default as a fallback; reselect the API to retry.
 
 ---
 

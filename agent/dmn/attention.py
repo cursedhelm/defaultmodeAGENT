@@ -6,7 +6,7 @@ from fuzzywuzzy import fuzz
 from pydantic import BaseModel, Field
 from bot_config import config
 from themer.theme_cache import themes as _themes, snapshot as _snapshot
-from themer.theme_cache import invalidate as _invalidate, invalidate_all, info as _info, paths_for
+from themer.theme_cache import invalidate as _invalidate, invalidate_all, info as _info, paths_for, checkpoint_path
 from themer.theme_extraction import extract_scopes, tokens
 
 
@@ -143,6 +143,8 @@ def purge_theme_cache(memory_index,user_id=None):
     cp,mp=paths_for(memory_index,user_id)
     for path in (cp,mp):
         if path is not None:path.unlink(missing_ok=True)
+    checkpoint = checkpoint_path(memory_index)
+    if checkpoint is not None:checkpoint.unlink(missing_ok=True)
     _invalidate(memory_index)
 
 

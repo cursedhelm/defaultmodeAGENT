@@ -1,0 +1,35 @@
+flowchart TD
+  subgraph INPUTS[Input surfaces]
+    D[Discord messages and DMs]
+    T[TUI messages, rooms and replies]
+    A[Operator UI, web editors and CLIs]
+    B[Background ticks and orphan memories]
+  end
+  D --> H[Normalized identity and shared response policy]
+  T --> H
+  H --> Q[TurnCoordinator: admission, ownership and lifecycle]
+  Q --> N[NormalizedMessage and attachment callbacks]
+  N --> C[agent_core: conversation and file processing]
+  C <--> P[PlatformAdapter: normalized history, formatting, typed output]
+  C <--> R[AgentRuntime: identity, inference and foreground tool factory]
+  R --> L[Model providers and embeddings]
+  C --> W[Web and media ingestion]
+  R --> F[Request-bound TODO and bookshelf tools]
+  H --> CMD[Shared command policy and execution]
+  P --> CMD
+  P --> DL[DeliveryLedger: sent receipt or explicit uncertain outcome]
+  DL --> O[Utterance, artifact, private result or status]
+  CMD --> O
+  CMD --> S[Domain services and persistent state]
+  F --> S
+  C --> S
+  B --> BG[DMN, READER and SPIKE]
+  BG --> R
+  BG --> S
+  BG --> G[SurfaceGateway: authorized lookup, history and delivery]
+  G --> O
+  A --> Q
+  A --> S
+  O -. TUI response feedback .-> H
+  N -. explicit routes and attached endpoints .-> BR[InteractionBridge: attribution, origins and deduplication]
+  BR --> DL

@@ -1,5 +1,6 @@
 from typing import List, Tuple, Optional, Dict
 from collections import OrderedDict
+from time import perf_counter
 import numpy as np
 from logger.logger import logging
 from api_client import get_embeddings
@@ -72,12 +73,10 @@ class Hippocampus:
         blend_factor: Optional[float] = None,
     ) -> List[Tuple[str, float]]:
         """Rerank memories using batched vector similarity and blend with original scores."""
-        self.logger.info(
-            f"Starting batch reranking for query: {query[:100]}... with {len(memories)} candidates"
-        )
+        started = perf_counter()
         blend = self.config.blend_factor if blend_factor is None else blend_factor
         self.logger.info(
-            f"Using blend factor: {blend:.2f} (initial:{blend:.2f}/embedding:{1 - blend:.2f})"
+            f"Reranking {len(memories)} memories (threshold {threshold:.3f}, lexical blend {blend:.2f})"
         )
 
         # Keep original memories for returning to agent
@@ -86,12 +85,22 @@ class Hippocampus:
 
         initial_scores = np.clip(initial_scores, 0.0, 1.0)
         combined_scores = initial_scores.copy()
+        stages = {'query': 0.0, 'documents': 0.0, 'scoring': 0.0}
+        stage, stage_started = 'query', perf_counter()
+        mode = 'embeddings'
         try:
             query_set = (await self.embeddings.sets([query], task='query'))[0]
+            stages['query'] = perf_counter() - stage_started
+            stage, stage_started = 'documents', perf_counter()
             memory_sets = await self.embeddings.sets(original_memories, task='document')
+            stages['documents'] = perf_counter() - stage_started
+            stage, stage_started = 'scoring', perf_counter()
             similarities = np.array([0.5 * (coverage(query_set, passages) + 1) for passages in memory_sets])
             combined_scores = np.clip(blend * initial_scores + (1 - blend) * similarities, 0, 1)
+            stages['scoring'] = perf_counter() - stage_started
         except Exception as exc:
+            stages[stage] = perf_counter() - stage_started
+            mode = 'lexical fallback'
             self.logger.warning(f'Passage reranking unavailable; retaining lexical scores: {exc}')
 
         # Return ORIGINAL uncompressed memories with their reranked scores
@@ -101,6 +110,9 @@ class Hippocampus:
         reranked.sort(key=lambda x: x[1], reverse=True)
 
         self.logger.info(
-            f"Batch reranking complete – {len(reranked)}/{len(memories)} memories above threshold"
+            f"Reranking complete: {len(reranked)}/{len(memories)} memories, {mode}, "
+            f"{perf_counter() - started:.2f}s total "
+            f"(query {stages['query']:.2f}s, documents {stages['documents']:.2f}s, "
+            f"scoring {stages['scoring']:.2f}s)"
         )
         return reranked

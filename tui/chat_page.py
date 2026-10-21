@@ -182,11 +182,11 @@ class ChatPage(Vertical):
         lv.loading = True
         models = await self._fetch_models(api).wait()
         lv.loading = False
-        if api == 'llama-server' and not models:
-            self.app.notify('Could not discover llama-server models. Check providers.llama_server.api_base and model_list_timeout_seconds in bot_config.py, then reselect the API to retry. Showing the configured default.', severity='warning', timeout=10)
+        if api in {'llama-server', 'unsloth'} and not models:
+            self.app.notify(f'Could not discover {api} models. Check providers.{api.replace("-", "_")}.api_base and model_list_timeout_seconds in bot_config.py, then reselect the API to retry. Showing the configured default.', severity='warning', timeout=10)
         d = get_default_model(api)
         for m in models or ([d] if d else []):
-            subtitle = '(configured default; discovery unavailable)' if api == 'llama-server' and not models else '(default)' if m == d else ''
+            subtitle = '(configured default; discovery unavailable)' if api in {'llama-server', 'unsloth'} and not models else '(default)' if m == d else ''
             lv.append(SelectableItem(m, m, subtitle, True))
         self.query_one("#chat-model-input", Input).value = d or ""
 

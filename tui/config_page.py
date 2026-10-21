@@ -15,7 +15,7 @@ from tui.shared import PATHS, discover_bots
 from agent.bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
     AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
-    TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig,
+    TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig, SelfConsolidationConfig, VizConfig,
 )
 
 # (tab_id, display_label, config_class, fields_to_skip)
@@ -23,12 +23,14 @@ SECTIONS: list[tuple[str, str, type, set]] = [
     ("conversation", "Conversation", ConversationConfig, set()),
     ("persona",      "Persona",      PersonaConfig,      set()),
     ("dmn",          "DMN",          DMNConfig,          {"modes", "dmn_api_type", "dmn_model"}),
+    ("self_consolidation", "Relational self", SelfConsolidationConfig, set()),
     ("attention",    "Attention",    AttentionConfig,    {"stop_words"}),
     ("spike",        "Spike",        SpikeConfig,        set()),
     ("files",        "Files",        FileConfig,         {"allowed_extensions", "allowed_image_extensions"}),
     ("search",       "Search",       SearchConfig,       set()),
     ("system",       "System",       SystemConfig,       set()),
     ("tui",          "TUI rooms",    TUIConfig,          set()),
+    ("viz", "Visualization", VizConfig, set()),
     ("todo", "Todos", TodoConfig, set()),
     ("bookshelf", "Bookshelf", BookshelfConfig, set()),
     ("reading", "Reader", ReadingConfig, set()),

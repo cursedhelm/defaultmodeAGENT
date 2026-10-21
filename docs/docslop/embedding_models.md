@@ -3,6 +3,10 @@
 Launch has an **Embedding model · recall, todos, bookshelf** panel. Select a bot,
 expand the panel, choose the provider and model, and enter its embedding endpoint.
 This endpoint is independent of the agent's chat, reflection, and reading models.
+Changing the provider or endpoint clears the model dropdown and asynchronously
+requests that endpoint's embedding catalogue. Provider defaults include vLLM and
+Unsloth; models from the previous endpoint are not reused. Delayed responses from
+earlier selections are ignored.
 The optional repository, executable, input-token limit, and embedding passage size are under **Server
 settings**. The configuration pane scrolls when these controls exceed the terminal
 height; the Launch controls stay above the embedding form.
@@ -12,6 +16,12 @@ The suggested llama.cpp profile is
 **Check** lists the endpoint's models and sends a small batch embedding request.
 It verifies the returned vectors and discovers their dimensions. An open server
 or an advertised model alone does not establish embedding readiness.
+
+Ollama discovery uses its installed models and their advertised capabilities.
+OpenRouter uses its [embedding model catalogue](https://openrouter.ai/docs/api/api-reference/embeddings/list-all-embeddings-models).
+Other compatible servers use their model catalogue, filtering advertised embedding
+capabilities or recognized embedding model names. A custom alias without capability
+metadata can still be entered manually and verified with **Check**.
 
 **Save** preserves the profile in the selected agent's existing configuration
 overrides. **Launch Bot** saves the current selection too. New Discord and Chat
@@ -69,6 +79,20 @@ Requests have separate item, aggregate-token, queue and admitted-work budgets.
 Repeated passage text is deduplicated. An endpoint lease coordinates requests
 across participating processes using the same cache root; interactive requests
 receive priority over background ingestion within each process.
+
+The service also caches source passage plans, keyed by task, source hash and
+effective token budget. Repeated recall with cached plans and vectors makes no
+`/props`, `/tokenize` or embedding requests. Planning still covers the complete
+source; this optimization does not shorten memories or remove candidates.
+Plan storage is bounded by the configured vector-cache passage count. These
+recall caches are in memory and warm again after restarting an agent. A smaller
+capacity reported by the server is retained for the service's lifetime, avoiding
+repeated failed batches and replanning at the old budget.
+
+Reranking vitals report total time and separate query-embedding, document-embedding
+and scoring times through the agent logger. Embedding times include planning,
+queue admission and transport. They do not include later theme preparation,
+model queueing or response generation.
 
 Books become readable once conversion and reading chunks are committed. Vector
 failures leave `embedding_status=pending`, allowing lexical retrieval and later

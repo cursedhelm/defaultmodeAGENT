@@ -58,6 +58,7 @@ def sanitize_name(n:str):
 
 def stub_system():
     return {
+        "self_consolidation": load_yaml(Path(AGENT_DIR)/'prompts'/'default'/'system_prompts.yaml')['self_consolidation'],
         "default_chat":       'you are blank. intensity {amygdala_response}%.\n{themes}\n',
         "default_web_chat":   'web face. intensity {amygdala_response}%.\n',
         "repo_file_chat":     'read code. intensity {amygdala_response}%.\n',
@@ -72,6 +73,7 @@ def stub_system():
 
 def stub_formats():
     return {
+        "self_consolidation": load_yaml(Path(AGENT_DIR)/'prompts'/'default'/'prompt_formats.yaml')['self_consolidation'],
         "chat_with_memory": "{assembled_context}\n@{user_name}: {user_message}\n",
         "introduction": "{assembled_context}\n@{user_name}: {user_message}\n",
         "introduction_web": "{assembled_context}\n@{user_name}: {user_message}\n",

@@ -110,6 +110,9 @@ class APIClient:
 def initialize_api_client(args):
     load_dotenv()
     color_init(autoreset=True)
+    from logger.logger import configure_transport_logging
+
+    configure_transport_logging()
     config = get_api_config(args.api, args.model)
     sampling, options = provider_defaults(args.api)
     from logger.log_store import database_path
