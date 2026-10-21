@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_DIR = Path(__file__).with_name("log_schema")
+SCHEMA_DIR = Path(__file__).resolve().parents[1] / "log_schema"
 MIGRATION_TABLE = """CREATE TABLE IF NOT EXISTS log_schema_migrations (
 version INTEGER PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL,
 applied_at_utc TEXT NOT NULL)"""

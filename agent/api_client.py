@@ -112,13 +112,14 @@ def initialize_api_client(args):
     color_init(autoreset=True)
     config = get_api_config(args.api, args.model)
     sampling, options = provider_defaults(args.api)
-    from log_store import database_path
+    from logger.log_store import database_path
 
     configured = APIState(
         api_type=args.api,
         model_name=config.model_name,
         api_base=config.api_base,
         api_key=config.api_key,
+        timeouts=config.timeouts,
         bot_id=getattr(args, "bot_name", None) or "default",
         sampling=sampling,
         reasoning=options.reasoning,
@@ -179,14 +180,14 @@ def log_api_record(data: dict, *, state: APIState | None = None):
 def shutdown_api_logger(timeout: float = 5.0) -> None:
     """Compatibility flush; the shared writer owns process-exit shutdown."""
     from bot_config import config
-    from log_store import get_store
+    from logger.log_store import get_store
 
     if config.logging.enable_sql:
         get_store(api.bot_id, api.log_db_path or None).flush()
 
 
 async def get_embedding_sets(texts, *, task="document", profile=None, max_passages=None):
-    from embedding_service import EmbeddingService
+    from embedder.embedding_service import EmbeddingService
 
     return await EmbeddingService(profile, get_embeddings).sets(texts, task=task, max_passages=max_passages)
 
@@ -356,8 +357,10 @@ def _openai_compat_base(provider: str, api_base: str | None) -> str | None:
 
 
 def _openai_compat_key(provider: str, api_key: str | None) -> str:
-    if provider in ("ollama", "llama-server"):
+    if provider == "ollama":
         return api_key or provider
+    if provider == "llama-server":
+        return api_key or "not-needed"
     return api_key or ""
 
 
@@ -370,12 +373,13 @@ def get_api_config(api_type: str, model_override: str | None = None) -> Provider
     if api_type == "ollama":
         key = "ollama"
     elif api_type == "llama-server":
-        key = key or "llama-server"
+        key = key or (_require_env(f"{prefix}_API_KEY") if defaults.require_auth else "not-needed")
     elif api_type == "unsloth" and _is_loopback_url(base) and not defaults.require_auth:
         key = "not-needed"
     elif not key:
         key = _require_env(f"{prefix}_API_KEY")
-    return ProviderConfig(model_name=model_override or defaults.model_name, api_base=base, api_key=key)
+    return ProviderConfig(model_name=model_override or defaults.model_name, api_base=base, api_key=key,
+                          timeouts=defaults.timeouts.model_copy(deep=True))
 
 
 def provider_defaults(provider: str) -> tuple[SamplingConfig, ProviderOptions]:
@@ -412,7 +416,8 @@ def resolve_request(
         defaults.reasoning = state.reasoning
     config = (
         ProviderConfig(
-            model_name=model_override or state.model_name, api_key=state.api_key, api_base=state.api_base
+            model_name=model_override or state.model_name, api_key=state.api_key, api_base=state.api_base,
+            timeouts=state.timeouts,
         )
         if same_provider and state.model_name
         else get_api_config(provider, model_override)
@@ -904,19 +909,28 @@ def _openai_extra_body(provider: str, sampling: SamplingConfig, options: Provide
     return body
 
 
+def _http_timeout(config: ProviderConfig):
+    import httpx
+    limits = config.timeouts
+    return httpx.Timeout(read=limits.read_seconds, connect=limits.connect_seconds,
+                         write=limits.write_seconds, pool=limits.pool_seconds)
+
+
 @asynccontextmanager
 async def _client(provider: str, config: ProviderConfig):
+    timeout = _http_timeout(config)
     if provider == "gemini":
         from google import genai
         from google.genai import types
 
-        http = {"http_options": types.HttpOptions(base_url=config.api_base)} if config.api_base else {}
+        http = {"http_options": types.HttpOptions(base_url=config.api_base,
+            timeout=int(config.timeouts.read_seconds * 1000) if config.timeouts.read_seconds else None)}
         client = genai.Client(api_key=config.api_key, **http)
     elif provider == "anthropic":
         import anthropic
 
         base = {"base_url": config.api_base} if config.api_base else {}
-        client = anthropic.AsyncAnthropic(api_key=config.api_key, max_retries=0, **base)
+        client = anthropic.AsyncAnthropic(api_key=config.api_key, max_retries=0, timeout=timeout, **base)
     else:
         import openai
 
@@ -924,6 +938,7 @@ async def _client(provider: str, config: ProviderConfig):
         client = openai.AsyncOpenAI(
             api_key=_openai_compat_key(provider, config.api_key),
             max_retries=0,
+            timeout=timeout,
             **({"base_url": base} if base is not None else {}),
         )
     try:
@@ -1349,7 +1364,7 @@ def preview(label: str, text: str | None, color: str) -> None:
 
 def log_api_record_for(state: APIState, data: dict):
     from bot_config import config
-    from log_store import get_store
+    from logger.log_store import get_store
 
     if config.logging.enable_sql:
         return get_store(state.bot_id, state.log_db_path or None).submit(data, source="api")
@@ -1466,7 +1481,8 @@ async def get_embeddings(
 
     state_applies = provider == active.api_type and bool(active.model_name)
     cfg = (
-        ProviderConfig(model_name=active.model_name, api_key=active.api_key, api_base=active.api_base)
+        ProviderConfig(model_name=active.model_name, api_key=active.api_key, api_base=active.api_base,
+                       timeouts=active.timeouts)
         if state_applies
         else get_api_config(provider)
     )
@@ -1476,7 +1492,7 @@ async def get_embeddings(
     if provider == "anthropic":
         raise ValueError("Anthropic does not expose an embeddings endpoint")
 
-    from embedding_preparation import prepare_embedding_inputs
+    from embedder.embedding_preparation import prepare_embedding_inputs
 
     embed_model = model or profile.embedding_model or cfg.model_name
     preparation = dict(
@@ -1495,7 +1511,8 @@ async def get_embeddings(
         from google import genai
         from google.genai import types
 
-        http = {"http_options": types.HttpOptions(base_url=embedding_base)} if embedding_base else {}
+        http = {"http_options": types.HttpOptions(base_url=embedding_base,
+            timeout=int(cfg.timeouts.read_seconds * 1000) if cfg.timeouts.read_seconds else None)}
         client = genai.Client(api_key=cfg.api_key, **http)
         try:
             res = await client.aio.models.embed_content(model=embed_model, contents=text)
@@ -1510,6 +1527,7 @@ async def get_embeddings(
     client = openai.AsyncOpenAI(
         api_key=_openai_compat_key(provider, cfg.api_key),
         max_retries=0,  # Size errors need preparation, not repeated identical requests.
+        timeout=_http_timeout(cfg),
         **({"base_url": _openai_compat_base(provider, embedding_base)} if embedding_base else {}),
     )
     try:
@@ -1524,7 +1542,7 @@ async def get_embeddings(
                 raise
             runtime_limit = int(match[1])
             if not allow_compression:
-                from embedding_preparation import EmbeddingCapacityError
+                from embedder.embedding_preparation import EmbeddingCapacityError
 
                 raise EmbeddingCapacityError(runtime_limit) from error
             logging.warning(

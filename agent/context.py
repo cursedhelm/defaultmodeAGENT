@@ -8,14 +8,12 @@ so spike can't import discord_bot). Both pipelines now get identical context for
 import re
 from datetime import datetime
 from pydantic import BaseModel, Field
-from temporality import TemporalParser
 from chunker import truncate_middle
-from discord_utils import sanitize_mentions
-from hippocampus import Hippocampus, HippocampusConfig
+from history import normalized_history_message
+from dmn.hippocampus import Hippocampus, HippocampusConfig
 from bot_config import config
 from tokenizer import count_tokens
 from history_compression import compress_history_body
-from adapters.base import HistoryMessage
 
 
 class ContextPrompts(BaseModel):
@@ -39,22 +37,6 @@ class ContextPrompts(BaseModel):
 PROMPTS = ContextPrompts()
 
 
-async def fetch_history_with_reactions(channel, limit, skip_id=None):
-    """fetch history and reaction data without mutating Message objects"""
-    msgs = []
-    reactions_map = {}  # msg.id -> {emoji: [usernames]}
-
-    async for msg in channel.history(limit=limit):
-        if skip_id and msg.id == skip_id:
-            continue
-        msgs.append(msg)
-        if msg.reactions:
-            reactions_map[msg.id] = {}
-            for rxn in msg.reactions:
-                users = [u async for u in rxn.users()]
-                reactions_map[msg.id][str(rxn.emoji)] = [u.name for u in users]
-
-    return msgs, reactions_map
 
 
 def process_history_dual(msgs, reactions_map, temporal_parser, truncation_len, harsh_truncation_len=None):
@@ -64,12 +46,9 @@ def process_history_dual(msgs, reactions_map, temporal_parser, truncation_len, h
     trunc_len = harsh_truncation_len or truncation_len
 
     for age, msg in enumerate(msgs):
-        if isinstance(msg, HistoryMessage):
-            name, sanitized, mentions = msg.author_name, msg.content, []
-        else:
-            name = msg.author.name
-            mentions = list(msg.mentions) + list(msg.channel_mentions) + list(msg.role_mentions)
-            sanitized = sanitize_mentions(msg.content, mentions)
+        original_id = msg.id
+        msg = normalized_history_message(msg)
+        name, sanitized, mentions = msg.author_name, msg.content, msg.mentions
         simple_lines.append(PROMPTS.simple_message_line.format(name=name, content=sanitized))
         truncated = compress_history_body(
             sanitized, trunc_len, age, config.conversation, mentions=mentions
@@ -80,7 +59,9 @@ def process_history_dual(msgs, reactions_map, temporal_parser, truncation_len, h
         formatted = PROMPTS.message_line.format(name=name, temporal=temporal.base_expression, content=truncated)
 
         # look up reactions from separate map
-        msg_reactions = reactions_map.get(msg.id, {})
+        msg_reactions = reactions_map.get(original_id, reactions_map.get(msg.id, {}))
+        if msg.reactions:
+            msg_reactions = {reaction.emoji: [user.name for user in reaction.users] for reaction in msg.reactions}
         if msg_reactions:
             rxn_parts = [PROMPTS.reaction_entry.format(user=u, emoji=emoji) for emoji, users in msg_reactions.items() for u in users]
             if rxn_parts:

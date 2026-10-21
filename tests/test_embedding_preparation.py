@@ -10,7 +10,7 @@ import openai
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 import api_client
-import embedding_preparation as preparation
+import embedder.embedding_preparation as preparation
 from tokenizer import count_tokens
 HTTPX_CLIENT = httpx.Client
 
@@ -246,9 +246,9 @@ def test_best_passage_match_returns_its_larger_parent_chunk():
 
 
 def test_shared_passages_budget_dedup_and_localized_recall(monkeypatch):
-    import hippocampus
+    import dmn.hippocampus as hippocampus
     from bot_config import EmbeddingConfig, HippocampusConfig
-    from embedding_service import EmbeddingService, coverage
+    from embedder.embedding_service import EmbeddingService, coverage
     seen = []
     async def embed(texts, **kwargs):
         seen.append((texts, kwargs))
@@ -281,9 +281,9 @@ def test_shared_passages_budget_dedup_and_localized_recall(monkeypatch):
 
 
 def test_native_passages_subdivide_without_compression(monkeypatch):
-    import embedding_service
+    import embedder.embedding_service as embedding_service
     from bot_config import EmbeddingConfig
-    from embedding_service import EmbeddingService
+    from embedder.embedding_service import EmbeddingService
     def counter(client, base, model):
         return lambda text: len(text)
     class Client:
@@ -355,7 +355,7 @@ def test_todo_passage_sets_survive_restart_and_protect_broad_removal(tmp_path):
 
 
 def test_work_budget_retains_lexical_memories(monkeypatch):
-    import hippocampus
+    import dmn.hippocampus as hippocampus
     from bot_config import EmbeddingConfig, HippocampusConfig
     async def embed(texts, **kwargs): return [[1., 0.] for _ in texts]
     monkeypatch.setattr(hippocampus, 'get_embeddings', embed)
@@ -368,7 +368,7 @@ def test_work_budget_retains_lexical_memories(monkeypatch):
 
 def test_endpoint_queue_prioritizes_interactive_and_releases_cancelled_waiters(tmp_path):
     from bot_config import BotConfig, EmbeddingConfig, config_scope
-    from embedding_service import EndpointSlot
+    from embedder.embedding_service import EndpointSlot
     settings = BotConfig()
     settings.logging.base_log_dir = str(tmp_path)
     profile = EmbeddingConfig(api_base='http://localhost:9931', queue_limit=3)
@@ -404,8 +404,8 @@ def test_endpoint_queue_prioritizes_interactive_and_releases_cancelled_waiters(t
 
 def test_loaded_profile_is_ground_truth_for_all_consumer_factories(tmp_path, monkeypatch):
     from bot_config import BotConfig, EmbeddingConfig, HippocampusConfig
-    from embedding_service import EmbeddingService
-    from hippocampus import Hippocampus
+    from embedder.embedding_service import EmbeddingService
+    from dmn.hippocampus import Hippocampus
     from tools.bookshelf.factory import create_bookshelf_service
     from tools.todos.factory import create_todo_service
     settings = BotConfig()

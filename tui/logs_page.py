@@ -107,7 +107,7 @@ class LogsPage(Vertical):
     @on(Button.Pressed, "#log-older-btn")
     async def on_older(self):
         import asyncio
-        from log_store import query_records
+        from logger.log_store import query_records
         if not self.current_bot or not self.all_entries:
             return
         bot = self.current_bot
@@ -127,7 +127,7 @@ class LogsPage(Vertical):
     async def on_details(self):
         import asyncio
         import json
-        from log_store import query_records
+        from logger.log_store import query_records
         try:
             number = int(self.query_one('#log-event-number', Input).value)
             bot = self.current_bot
@@ -154,7 +154,7 @@ class LogsPage(Vertical):
     @work(exclusive=True)
     async def _query_logs(self, bot_name, full, search, source, generation):
         import asyncio
-        from log_store import query_records
+        from logger.log_store import query_records
         try:
             rows = await asyncio.to_thread(query_records, PATHS.bot_log(bot_name), bot_name,
                                           after_id=None if full else self.last_id,

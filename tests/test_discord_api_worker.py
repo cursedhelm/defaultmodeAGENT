@@ -12,7 +12,7 @@ AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-from discord_api_worker import DiscordAPIWorker
+from agent.discord.discord_api_worker import DiscordAPIWorker
 
 
 def api_state(**overrides):

@@ -27,11 +27,15 @@ from context import (
 )
 from adapters.base import NormalizedMessage, PlatformAdapter
 from runtime import AgentRuntime
+from interactions import Output
+from delivery import deliver, DeliveryUncertain
+from turns import coordinator_for
+from scheduling import background_work
 from temporality import TemporalParser
-from thinking_trace import separate_thinking_traces, store_thinking_traces
+from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
 from tools.webSCRAPE import scrape_webpage
 from tools.anyDOCER import decode_bytes, is_document, prepare_attachment_text
-from attention import format_themes_for_prompt
+from dmn.attention import format_themes_for_prompt
 
 
 async def _foreground_tool_kwargs(runtime: AgentRuntime, msg: NormalizedMessage) -> dict:
@@ -80,9 +84,6 @@ class CorePrompts(BaseModel):
         "URL Content: {url}\nTitle: {title}\nDescription: {description}\n\nContent:\n{content}"
     ))
     url_partial_entry: str = Field(default="URL Content (partial): {url}\nTitle: {title}\n\nContent:\n{content}")
-    # File-analysis context frame (hardcodes the channel header rather than
-    # using adapter.format_context_header — kept verbatim for now)
-    file_context_header: str = Field(default="Current channel: #{channel_name}\n\n")
     conversation_open: str = Field(default="<conversation>\n")
     conversation_close: str = Field(default="</conversation>\n")
     # Thought-prompt additions
@@ -152,17 +153,25 @@ def _themes_memoized(memory_index, user_id: str, mode: str = "sections") -> str:
     return format_themes_for_prompt(memory_index, user_id, mode=mode)
 
 
-def _spawn_reflection(runtime, coroutine):
+def _spawn_reflection(runtime, coroutine, cleanup_callback=None):
     task = asyncio.create_task(coroutine)
-    tracker = getattr(runtime, "track_task", None)
-    if tracker:
-        tracker(task)
-    return task
+    if cleanup_callback:
+        task.add_done_callback(lambda _: cleanup_callback())
+    return coordinator_for(runtime).track_task(task)
+
+
+async def _deliver_response(runtime, adapter, msg, text):
+    key = f'{msg.platform}:{msg.channel_id}:{msg.id}:{runtime.agent_id}:response'
+    receipt = await deliver(runtime, adapter, Output(msg.channel_id, text, idempotency_key=key))
+    _log(runtime, {'event': 'delivery', 'source_message_id': msg.id,
+        'channel_id': receipt.channel_id, 'message_ids': list(receipt.message_ids),
+        'delivery_status': receipt.status, 'idempotency_key': key})
+    return receipt
 
 
 def _log(runtime: AgentRuntime, data: dict) -> None:
     logger = runtime.logger
-    data = {**getattr(runtime, "turn_metadata", {}), **data}
+    data = {**coordinator_for(runtime).metadata, **data}
     if hasattr(logger, "log"):
         logger.log(data)
     else:
@@ -325,7 +334,7 @@ async def process_message(
 
         if response_content:
             formatted_content = adapter.format_response(response_content, msg)
-            await adapter.send_response(msg.channel_id, formatted_content)
+            await _deliver_response(runtime, adapter, msg, formatted_content)
 
             if runtime.spike_processor:
                 runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
@@ -378,8 +387,12 @@ async def process_message(
                 "temperature": runtime.amygdala_response / 100,
             })
 
+    except DeliveryUncertain as e:
+        runtime.logger.error(str(e))
+        _log(runtime, {'event': 'delivery_uncertain', 'source_message_id': msg.id,
+            'idempotency_key': e.receipt.idempotency_key})
     except Exception as e:
-        await adapter.send(msg.channel_id, f"An error occurred: {str(e)}")
+        await deliver(runtime, adapter, Output(msg.channel_id, f"An error occurred: {str(e)}", kind='error'))
         runtime.logger.error(
             f"Error in message processing for {user_name} (ID: {user_id}): {str(e)}"
         )
@@ -787,7 +800,7 @@ async def process_files(
 
         if response_content:
             formatted_content = adapter.format_response(response_content, msg)
-            await adapter.send_response(msg.channel_id, formatted_content)
+            await _deliver_response(runtime, adapter, msg, formatted_content)
 
             if runtime.spike_processor:
                 runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
@@ -858,9 +871,8 @@ async def process_files(
                     file_context=file_context,
                     image_paths=(temp_paths + video_frame_paths) if (temp_paths or video_frame_paths) else None,
                     audio_paths=audio_paths if audio_paths else None,
-                    cleanup_callback=_cleanup,
                     conversation_context=simple_ctx,
-                )
+                ), cleanup_callback=_cleanup,
             )
 
             _log(runtime, {
@@ -882,12 +894,17 @@ async def process_files(
                 "ai_response": response_content,
             })
 
+    except DeliveryUncertain as e:
+        runtime.logger.error(str(e))
+        _log(runtime, {'event': 'delivery_uncertain', 'source_message_id': msg.id,
+            'idempotency_key': e.receipt.idempotency_key})
     except Exception as e:
-        await adapter.send(msg.channel_id, f"An error occurred while analyzing files: {str(e)}")
+        await deliver(runtime, adapter, Output(msg.channel_id, f"An error occurred while analyzing files: {str(e)}", kind='error'))
         runtime.logger.error(f"Error in file analysis for {user_name} (ID: {user_id}): {str(e)}")
         runtime.logger.error(traceback.format_exc())
 
 
+@background_work()
 async def generate_and_save_thought(
     memory_index,
     user_id: str,

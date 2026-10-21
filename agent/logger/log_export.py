@@ -61,7 +61,7 @@ def read_recent_jsonl(path: str | Path, max_bytes: int) -> RecentLogExport:
 
 def export_sql_logs(path, bot_id, max_bytes, source='all'):
     """Generate an attachment from a bounded SQL query, never a persistent file."""
-    from log_store import query_records
+    from logger.log_store import query_records
     if max_bytes < 1:
         raise ValueError('max_bytes must be positive')
     chunks, size, count, before = [], 0, 0, None

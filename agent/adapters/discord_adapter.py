@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import io
+import uuid
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Optional, Tuple
 
@@ -16,8 +18,9 @@ from pydantic import BaseModel, Field
 
 from .base import NormalizedAttachment, NormalizedMessage, PlatformAdapter
 from bot_config import config
-from context import fetch_history_with_reactions
-from discord_utils import format_discord_mentions, sanitize_mentions
+from .discord_history import fetch_history_with_reactions
+from interactions import Capabilities, DeliveryReceipt, Identity, Output
+from agent.discord.discord_utils import format_discord_mentions, sanitize_mentions
 from chunker import balance_wraps
 
 if TYPE_CHECKING:
@@ -52,6 +55,29 @@ class DiscordAdapter(PlatformAdapter):
 
     def __init__(self, bot: "commands.Bot"):
         self._bot = bot
+
+    capabilities = Capabilities(artifacts=True, private_delivery=True, delivery_ids=True, edit=True, delete=True)
+
+    def identity(self, user) -> Identity:
+        permissions = set()
+        members = [user]
+        if not getattr(user, 'guild', None):
+            members += [member for guild in getattr(self._bot, 'guilds', ())
+                        if (member := guild.get_member(user.id)) is not None]
+        for member in members:
+            flags = getattr(member, 'guild_permissions', None)
+            if flags and (flags.administrator or flags.manage_guild):
+                permissions.update(('admin', 'manager'))
+            if any(role.name == config.discord.bot_manager_role for role in getattr(member, 'roles', ())):
+                permissions.add('manager')
+        from interactions import canonical_key
+        settings = getattr(self._bot, 'settings', config)
+        key = canonical_key(f'discord:{user.id}', settings.interactions.principal_aliases)
+        if getattr(getattr(user, 'guild_permissions', None), 'manage_messages', False):
+            permissions.add('manage_messages')
+        return Identity(str(user.id), getattr(user, 'display_name', None) or user.name, 'discord',
+                        bool(getattr(user, 'bot', False)), principal_key=key,
+                        aliases=(user.name,), permissions=frozenset(permissions))
 
     # ------------------------------------------------------------------ #
     # Internal helpers                                                     #
@@ -124,6 +150,7 @@ class DiscordAdapter(PlatformAdapter):
                         | config.files.allowed_image_extensions
                         | config.files.allowed_audio_extensions
                         | config.files.allowed_video_extensions
+                        | config.files.allowed_document_extensions
                     )
                     if ext in allowed or (att.content_type and att.content_type.startswith("image/")):
                         reply_attachments.append(self._wrap_attachment(att))
@@ -140,6 +167,13 @@ class DiscordAdapter(PlatformAdapter):
                     mentions_bot=False,
                     attachments=reply_attachments,
                     raw=original,
+                    actor=self.identity(original.author),
+                    author_is_bot=bool(original.author.bot),
+                    platform='discord',
+                    mentioned_ids=[str(user.id) for user in original.mentions],
+                    targets=[self.identity(user) for user in original.mentions],
+                    workspace_id=str(original.guild.id) if original.guild else None,
+                    created_at=original.created_at,
                 )
 
                 # Augment content to give the LLM reply context (preserves
@@ -179,6 +213,15 @@ class DiscordAdapter(PlatformAdapter):
             attachments=attachments,
             reply_to=reply_to,
             raw=message,
+            actor=self.identity(message.author),
+            author_is_bot=bool(message.author.bot),
+            mentioned_ids=[str(user.id) for user in message.mentions],
+            targets=[self.identity(user) for user in message.mentions] + ([reply_to.actor] if reply_to else []),
+            platform='discord',
+            turn_id=str(uuid.uuid4()),
+            workspace_id=str(message.guild.id) if message.guild else None,
+            created_at=message.created_at,
+            root_id=str(message.id),
         )
 
     def _wrap_attachment(self, att: discord.Attachment) -> NormalizedAttachment:
@@ -197,7 +240,37 @@ class DiscordAdapter(PlatformAdapter):
     async def send(self, channel_id: str, text: str) -> None:
         """Send text to a Discord channel, chunking at 1800 chars."""
         channel = await self._get_channel(channel_id)
-        await _send_chunked(channel, text, logger=self._bot.logger)
+        return await _send_chunked(channel, text, logger=self._bot.logger)
+
+    async def deliver(self, output: Output) -> DeliveryReceipt:
+        if output.visibility == 'private':
+            if not output.recipient_id:
+                raise ValueError('Private delivery requires an explicit recipient')
+            user = self._bot.get_user(int(output.recipient_id)) or await self._bot.fetch_user(int(output.recipient_id))
+            channel = await user.create_dm()
+        else:
+            channel = await self._get_channel(output.channel_id)
+        ids = []
+        if output.text:
+            ids.extend(await _send_chunked(channel, output.text, logger=self._bot.logger, reply_to_id=output.reply_to_id))
+        for artifact in output.artifacts:
+            message = await channel.send(file=discord.File(io.BytesIO(artifact.data), filename=artifact.filename))
+            ids.append(str(message.id))
+        return DeliveryReceipt(str(channel.id), tuple(ids), idempotency_key=output.idempotency_key, platform='discord')
+
+    async def edit_delivery(self, receipt, text):
+        if len(receipt.message_ids) != 1:
+            raise ValueError('Editing requires a single-message receipt')
+        channel = await self._get_channel(receipt.channel_id)
+        message = await channel.fetch_message(int(receipt.message_ids[0]))
+        await message.edit(content=text)
+        return receipt
+
+    async def delete_delivery(self, receipt):
+        channel = await self._get_channel(receipt.channel_id)
+        for message_id in receipt.message_ids:
+            message = await channel.fetch_message(int(message_id))
+            await message.delete()
 
     @asynccontextmanager
     async def thinking(self, channel_id: str):
@@ -261,10 +334,43 @@ class DiscordAdapter(PlatformAdapter):
     async def invoke_embedded_commands(
         self, response: str, msg: NormalizedMessage
     ) -> None:
-        """Delegate to discord_bot.invoke_embedded_commands via the stored bot."""
-        from discord_bot import invoke_embedded_commands as _invoke
-        if msg.raw is not None:
-            await _invoke(response, msg.raw, self._bot)
+        from interactions import CommandRequest, SurfaceRef, embedded_commands
+        from agent_commands import execute_command
+        from turns import identity_for
+        from delivery import deliver
+        agent = identity_for(self._bot)
+        for index, command in enumerate(embedded_commands(response, self._bot.settings.commands.bot_action_commands)):
+            parts = command.split(None, 1)
+            request = CommandRequest(parts[0].casefold(), parts[1] if len(parts) > 1 else '', agent, agent,
+                SurfaceRef(msg.channel_id, msg.channel_name, 'discord', msg.is_dm, msg.workspace_id, msg.guild_name),
+                tuple(msg.targets), self_action=True)
+            try:
+                result = await execute_command(self._bot, request)
+                await deliver(self._bot, self, Output(msg.channel_id, result.text, kind='command',
+                    artifacts=result.artifacts, idempotency_key=f'discord:{msg.id}:self:{index}:{request.name}'))
+            except (PermissionError, ValueError, RuntimeError) as exc:
+                self._bot.logger.error(f'Self-action failed: {exc}')
+
+    def interaction_delivery(self, interaction):
+        return DiscordInteractionDelivery(interaction)
+
+
+class DiscordInteractionDelivery:
+    """Request-bound private reply transport, using the same output/receipt ABI."""
+    capabilities = Capabilities(artifacts=True, private_delivery=True, delivery_ids=True)
+
+    def __init__(self, interaction):
+        self.interaction = interaction
+
+    async def deliver(self, output: Output):
+        interaction = self.interaction
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=output.visibility == 'private')
+        files = [discord.File(io.BytesIO(a.data), filename=a.filename) for a in output.artifacts]
+        message = await interaction.followup.send(output.text, files=files,
+            ephemeral=output.visibility == 'private', wait=True)
+        return DeliveryReceipt(str(interaction.channel_id), (str(message.id),),
+            idempotency_key=output.idempotency_key, platform='discord')
 
 
 # ------------------------------------------------------------------ #
@@ -280,7 +386,7 @@ async def _maintain_typing(channel) -> None:
         pass
 
 
-async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None) -> None:
+async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None, reply_to_id=None) -> list[str]:
     """
     Send a (possibly long) string to a Discord channel, splitting it into
     chunks that respect code blocks and XML-style tags.
@@ -404,6 +510,7 @@ async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None)
     if current_chunk:
         chunks.append("\n".join(current_chunk))
 
+    sent_ids = []
     for chunk in chunks:
         if not chunk.strip():
             continue
@@ -412,7 +519,11 @@ async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None)
         base_delay = 0.5
         while retry_count < max_retries:
             try:
-                await channel.send(chunk.strip())
+                kwargs = {}
+                if reply_to_id and not sent_ids:
+                    kwargs['reference'] = discord.MessageReference(message_id=int(reply_to_id), channel_id=channel.id)
+                message = await channel.send(chunk.strip(), **kwargs)
+                sent_ids.append(str(message.id))
                 await asyncio.sleep(0.1)
                 break
             except discord.HTTPException as e:
@@ -420,8 +531,8 @@ async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None)
                     retry_count += 1
                     if retry_count == max_retries:
                         if logger:
-                            logger.error("Max retries reached for message chunk. Skipping.")
-                        break
+                            logger.error("Max retries reached for message chunk.")
+                        raise
                     retry_after = getattr(e, "retry_after", base_delay * (2 ** retry_count))
                     if logger:
                         logger.warning(
@@ -432,4 +543,5 @@ async def _send_chunked(channel, text: str, max_length: int = 1800, logger=None)
                 else:
                     if logger:
                         logger.error(f"Error sending message chunk: {str(e)}")
-                    break
+                    raise
+    return sent_ids

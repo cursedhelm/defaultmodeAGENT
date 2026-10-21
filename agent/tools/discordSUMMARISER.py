@@ -5,7 +5,7 @@ from collections import defaultdict
 
 from pydantic import BaseModel, Field
 
-from discord_utils import sanitize_mentions, format_discord_mentions
+from agent.discord.discord_utils import sanitize_mentions, format_discord_mentions
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -5,8 +5,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .repository import TodoRepository
-from embedding_preparation import EMBEDDING_PREPARATION_VERSION
-from embedding_service import EmbeddingService, coverage
+from embedder.embedding_preparation import EMBEDDING_PREPARATION_VERSION
+from embedder.embedding_service import EmbeddingService, coverage
 from bot_config import EmbeddingConfig
 
 

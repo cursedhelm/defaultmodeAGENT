@@ -219,13 +219,16 @@ class LaunchPage(Vertical):
         lv.loading = True
         models = await self._fetch_models(api).wait()
         lv.loading = False
+        if api == 'llama-server' and not models:
+            self.app.notify('Could not discover llama-server models. Check providers.llama_server.api_base and model_list_timeout_seconds in bot_config.py, then reselect the API to retry. Showing the configured default.', severity='warning', timeout=10)
         d = get_default_model(api)
         if target in {"#dmn-model-list", "#reader-model-list"}:
             lv.append(SelectableItem("(same)", "", "use main model", True))
         if target == "#dmn-model-list":
             lv.append(SelectableItem("chronpression", "chronpression", "no LLM required", True))
         for m in models or ([d] if d else []):
-            lv.append(SelectableItem(m, m, "(default)" if m == d else "", True))
+            subtitle = '(configured default; discovery unavailable)' if api == 'llama-server' and not models else '(default)' if m == d else ''
+            lv.append(SelectableItem(m, m, subtitle, True))
         if target == "#model-list":
             self.query_one("#model-input", Input).value = d or ""
 

@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from log_database import connect, initialize_database
+from logger.log_database import connect, initialize_database
 
 
 def utc_now():

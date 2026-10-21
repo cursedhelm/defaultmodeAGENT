@@ -56,7 +56,7 @@ class TUIRuntime:
         self._module_key = module_key
         self._api = mod
 
-        from logger import BotLogger
+        from logger.logger import BotLogger
         with config_scope(self.settings):
             self._log = BotLogger(bot_name)
 
@@ -66,7 +66,7 @@ class TUIRuntime:
             create_todo_service(config.todo, mod.get_embeddings, self._log, embedding_config=config.embedding)
             if config.todo.enabled else None
         )
-        from memory import CacheManager
+        from dmn.memory import CacheManager
         from tools.bookshelf.factory import create_bookshelf_service
         self.reader_id = bot_name
         self.bookshelf_service = (
@@ -85,6 +85,29 @@ class TUIRuntime:
     @property
     def agent_name(self) -> str:
         return self._agent_name
+
+    @property
+    def identity(self):
+        from interactions import Identity, canonical_key
+        key = canonical_key(f'tui:{self.agent_name}', self.settings.interactions.principal_aliases)
+        return Identity(self.agent_id, self.agent_name, 'tui', True, key)
+
+    def identity_for_participant(self, participant_id):
+        from interactions import Identity
+        participant = self.environment.repository.participant(participant_id) if self.environment else None
+        if participant:
+            from interactions import canonical_key
+            key = canonical_key(participant['principal_key'], self.settings.interactions.principal_aliases)
+            return Identity(participant['id'], participant['name'], 'tui', participant['kind'] == 'agent',
+                key, (participant['handle'],))
+        principal = self.principal(participant_id)
+        return Identity(str(participant_id), principal.display_name, 'tui', principal.is_bot, principal.key)
+
+    def set_processing_enabled(self, enabled):
+        self._processing = bool(enabled)
+
+    def can_read_surface(self, actor, surface):
+        return actor.id in {p['id'] for p in self.environment.repository.members(surface.id)}
 
     # ── State flags ────────────────────────────────────────────────────────────
 
@@ -130,23 +153,26 @@ class TUIRuntime:
 
     async def call_api(self, **kwargs) -> str:
         from bot_config import config_scope
+        from scheduling import scheduler_for
         with config_scope(self.settings):
             if self.turn_metadata:
                 kwargs.setdefault('log_context', self.turn_metadata)
                 kwargs.setdefault('conversation_id', self.turn_metadata.get('channel_id'))
-            return await self._api.call_api(**kwargs)
+            async with scheduler_for(self).inference():
+                return await self._api.call_api(**kwargs)
 
     @property
     def turn_metadata(self):
-        return self._turn_metadata.get()
+        from turns import coordinator_for
+        return coordinator_for(self).metadata or self._turn_metadata.get()
 
     @turn_metadata.setter
     def turn_metadata(self, value):
         self._turn_metadata.set(dict(value))
 
     def track_task(self, task):
-        self._tasks.add(task)
-        task.add_done_callback(self._task_done)
+        from turns import coordinator_for
+        return coordinator_for(self).track_task(task)
 
     def _task_done(self, task):
         self._tasks.discard(task)
@@ -165,52 +191,29 @@ class TUIRuntime:
         return Principal(key=key, display_name=name or participant_id, is_bot=is_bot)
 
     def todo_context(self, msg, *, command=False, self_action=False):
-        from tools.todos.models import Principal, TodoRequestContext
-        agent = Principal(key=f"tui:{self._agent_name}", display_name=self._agent_name, is_bot=True)
-        actor = agent if self_action else self.principal(msg.author_id, msg.author_name, msg.author_is_bot)
-        targets = {}
-        ids = list(msg.mentioned_ids) + ([msg.reply_to.author_id] if msg.reply_to else [])
-        for participant_id in ids:
-            principal = self.principal(participant_id)
-            targets[participant_id] = targets[principal.key] = targets[principal.display_name.casefold()] = principal
-            if self.environment:
-                participant = self.environment.repository.participant(participant_id)
-                if participant:
-                    targets[participant["handle"].casefold()] = principal
-        return TodoRequestContext(actor=actor, agent=agent, channel_id=msg.channel_id,
-            source="tui", is_manager=False, known_targets=targets)
+        from tools.factory import todo_context
+        from turns import identity_for
+        agent = identity_for(self)
+        actor = agent if self_action else msg.actor or self.identity_for_participant(msg.author_id)
+        targets = list(msg.targets) + ([msg.reply_to.actor] if msg.reply_to and msg.reply_to.actor else [])
+        from interactions import SurfaceRef
+        return todo_context(agent, actor, targets, source='tui',
+            surface=SurfaceRef(msg.channel_id, msg.channel_name, 'tui', msg.is_dm))
 
     async def build_tools_for_message(self, msg):
-        from tools.todos.toolset import build_todo_tool_bundle
-        from tools.bookshelf.toolset import build_bookshelf_tool_bundle
-        from tools.bundle import merge_tool_bundles
-        context = self.todo_context(msg)
-        files = {}
-        for attachment in list(msg.attachments) + (msg.reply_to.attachments if msg.reply_to else []):
-            if attachment.filename.lower().endswith((".pdf", ".epub")) and attachment.size <= self.settings.bookshelf.max_file_bytes:
-                files[attachment.filename] = await attachment.read()
-        return merge_tool_bundles(
-            build_todo_tool_bundle(self.todo_service, context) if self.todo_service else None,
-            build_bookshelf_tool_bundle(self.bookshelf_service, self.reader_id, files) if self.bookshelf_service else None)
+        from tools.factory import foreground_tools
+        return await foreground_tools(self, msg)
 
     def build_background_tools(self, related):
-        from tools.todos.models import Principal, TodoRequestContext
-        from tools.todos.toolset import build_todo_tool_bundle
-        from tools.bookshelf.toolset import build_bookshelf_tool_bundle
-        from tools.bundle import merge_tool_bundles
-        agent = Principal(key=f"tui:{self._agent_name}", display_name=self._agent_name, is_bot=True)
-        targets = {p.id: self.principal(p.id) for p in related.values()}
-        context = TodoRequestContext(actor=agent, agent=agent, source="spike", known_targets=targets)
-        return merge_tool_bundles(
-            build_todo_tool_bundle(self.todo_service, context) if self.todo_service else None,
-            build_bookshelf_tool_bundle(self.bookshelf_service, self.reader_id) if self.bookshelf_service else None)
+        from tools.factory import background_tools
+        return background_tools(self, related)
 
     async def initialize_processors(self, memory_index, prompt_formats, system_prompts):
         from bot_config import config_scope
-        from defaultmode import DMNProcessor
-        from reading import ReadingProcessor
-        from spike import SpikeProcessor
-        from memory import CacheManager
+        from dmn.defaultmode import DMNProcessor
+        from tools.bookshelf.reading import ReadingProcessor
+        from dmn.spike import SpikeProcessor
+        from dmn.memory import CacheManager
         from tui.chat_surfaces import LocalSurfaces
         self.prompt_formats, self.system_prompts = prompt_formats, system_prompts
         self.cache = CacheManager(self._agent_name)
@@ -240,6 +243,8 @@ class TUIRuntime:
             self._turn_metadata.reset(token)
 
     async def close(self):
+        from turns import coordinator_for
+        await coordinator_for(self).close()
         for processor in (self.dmn_processor, self.reading_processor):
             if processor:
                 await processor.stop()

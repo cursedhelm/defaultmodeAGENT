@@ -13,7 +13,7 @@ import uuid
 import weakref
 
 from bot_config import config
-from theme_extraction import VERSION, extract_scopes, fingerprint
+from themer.theme_extraction import VERSION, extract_scopes, fingerprint
 
 logger = logging.getLogger(__name__)
 _STATES_LOCK = threading.Lock()

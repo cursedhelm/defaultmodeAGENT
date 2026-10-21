@@ -2,8 +2,8 @@ import logging
 from contextlib import closing
 
 from colorama import Fore, Back, Style, init
-from log_store import database_path, get_store, query_records, canonical_bot_id
-from log_database import connect
+from logger.log_store import database_path, get_store, query_records, canonical_bot_id
+from logger.log_database import connect
 
 init(autoreset=True)
 

@@ -11,31 +11,13 @@ APP.add_middleware(CORSMiddleware,allow_origins=["*"],allow_methods=["*"],allow_
 ROOT=Path("agent/prompts")
 TOK=lambda s:set(re.findall(r"\{([a-zA-Z0-9_]+)\}",s or ""))
 
-REQ_SYS={
- "default_chat":{"amygdala_response"},
- "default_web_chat":{"amygdala_response"},
- "repo_file_chat":{"amygdala_response"},
- "channel_summarization":{"amygdala_response"},
- "ask_repo":{"amygdala_response"},
- "thought_generation":{"amygdala_response"},
- "file_analysis":{"amygdala_response"},
- "image_analysis":{"amygdala_response"},
- "combined_analysis":{"amygdala_response"},
- "attention_triggers":set()
-}
-REQ_FMT={
- "chat_with_memory":{"context","user_name","user_message"},
- "introduction":{"context","user_name","user_message"},
- "introduction_web":{"context","user_name","user_message"},
- "analyze_code":{"context","code_content","user_name","user_message"},
- "summarize_channel":{"channel_name","channel_history"},
- "ask_repo":{"context","question"},
- "repo_file_chat":{"file_path","code_type","repo_code","user_task_description","context"},
- "generate_thought":{"user_name","memory_text","timestamp","conversation_context"},
- "analyze_image":{"context","filename","user_message","user_name"},
- "analyze_file":{"context","filename","file_content","user_message","user_name"},
- "analyze_combined":{"context","image_files","text_files","user_message","user_name"}
-}
+import sys
+AGENT_DIR = str(Path(__file__).resolve().parents[1] / 'agent')
+if AGENT_DIR not in sys.path:
+    sys.path.insert(0, AGENT_DIR)
+from bot_config import PromptSchema
+REQ_SYS = PromptSchema.required_system
+REQ_FMT = PromptSchema.required_formats
 
 class SaveBody(BaseModel):
     system_prompts: dict|None=None

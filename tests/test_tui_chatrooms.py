@@ -124,7 +124,7 @@ def runtime(name, responder):
 
 def setup_environment(tmp_path, monkeypatch, names=('A','B'), **limits):
     import agent_core
-    import attention
+    import dmn.attention as attention
     monkeypatch.setattr(agent_core, '_themes_memoized', lambda *a, **k: '')
     monkeypatch.setattr(attention, 'check_attention_triggers_fuzzy', lambda *a, **k: False)
     reflections = []
@@ -349,7 +349,7 @@ def test_queue_serializes_agent_across_rooms_and_stop_cancels(tmp_path,monkeypat
 
 def test_runtime_tool_identity_reply_attachments_and_local_spike_surfaces(tmp_path,monkeypatch):
     from tui.chat_surfaces import LocalSurfaces
-    from spike import SpikeProcessor, channel_location
+    from dmn.spike import SpikeProcessor, channel_location
     async def check():
         env,room,_,_ = setup_environment(tmp_path,monkeypatch)
         a,b = env.sessions['a'],env.sessions['b']
@@ -418,7 +418,7 @@ def test_headless_room_controls_dispatch_and_restore(tmp_path,monkeypatch):
     monkeypatch.setattr(PATHS,'root',tmp_path)
     monkeypatch.setattr(ChatPage,'_populate_bots',lambda self:None)
     monkeypatch.setattr(ChatPage,'_populate_apis',lambda self:None)
-    import agent_core,attention
+    import agent_core,dmn.attention as attention
     monkeypatch.setattr(agent_core,'_themes_memoized',lambda *a,**k:'')
     monkeypatch.setattr(attention,'check_attention_triggers_fuzzy',lambda *a,**k:False)
     async def reflect(**kwargs):
@@ -472,7 +472,7 @@ def test_headless_room_controls_dispatch_and_restore(tmp_path,monkeypatch):
 
 
 def test_namespaced_user_temp_path_is_safe_and_identity_stays_in_metadata(tmp_path):
-    from memory import CacheManager
+    from dmn.memory import CacheManager
     import json
     manager = CacheManager.__new__(CacheManager)
     manager.base_cache_dir = str(tmp_path)
@@ -486,7 +486,7 @@ def test_namespaced_user_temp_path_is_safe_and_identity_stays_in_metadata(tmp_pa
 
 
 def test_local_spike_action_reaches_room_and_retains_durable_outcome(tmp_path,monkeypatch):
-    from spike import SpikeProcessor,Surface
+    from dmn.spike import SpikeProcessor,Surface
     from tui.chat_surfaces import LocalSurfaces
     from datetime import datetime
     async def check():
@@ -524,7 +524,7 @@ def test_local_spike_action_reaches_room_and_retains_durable_outcome(tmp_path,mo
 def test_runtime_constructor_owns_distinct_api_modules_without_network(monkeypatch):
     import importlib.util
     import importlib.abc
-    import logger,bot_config
+    import logger.logger as logger,bot_config
     original = importlib.util.find_spec
     class Loader(importlib.abc.Loader):
         def create_module(self,spec):
@@ -560,17 +560,17 @@ def test_runtime_constructor_owns_distinct_api_modules_without_network(monkeypat
 def test_runtime_lease_exclusion_and_snapshot_writer_shutdown(tmp_path):
     import pytest,pickle
     from runtime_lease import RuntimeLease
-    from memory import AtomicSaver
+    from dmn.memory import AtomicSaver
     path = tmp_path/'runtime.lock'
     lease = RuntimeLease(path)
     with pytest.raises(RuntimeError):
         RuntimeLease(path)
     state = {'memories':['full'],'user_memories':{'123':[0]},'extra_metadata':'retained'}
-    saver = AtomicSaver(str(tmp_path/'memory.pkl'),lambda:state,debounce=100)
+    saver = AtomicSaver(str(tmp_path/'dmn.memory.pkl'),lambda:state,debounce=100)
     saver.request()
     saver.close()
     assert not saver._thread.is_alive()
-    assert pickle.loads((tmp_path/'memory.pkl').read_bytes()) == state
+    assert pickle.loads((tmp_path/'dmn.memory.pkl').read_bytes()) == state
     lease.close()
     next_owner = RuntimeLease(path)
     next_owner.close()

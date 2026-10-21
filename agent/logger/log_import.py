@@ -6,8 +6,8 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from log_database import connect, initialize_database
-from log_store import _payload, write_record, database_path
+from logger.log_database import connect, initialize_database
+from logger.log_store import _payload, write_record, database_path
 
 
 def import_jsonl(source, database, bot_id):

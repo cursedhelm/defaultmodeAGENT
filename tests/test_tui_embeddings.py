@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import api_client
 import bot_config
-import embedding_preparation
+import embedder.embedding_preparation as embedding_preparation
 from tui import embedding_service as embeddings
 
 
@@ -77,8 +77,8 @@ def test_embedding_endpoint_is_independent_of_chat_and_closes_client(monkeypatch
 
 
 def test_hippocampus_discovers_dimensions_and_keeps_batch_alignment(monkeypatch):
-    from hippocampus import Hippocampus
-    import hippocampus
+    from dmn.hippocampus import Hippocampus
+    import dmn.hippocampus as hippocampus
     calls = []
     async def embed(texts, **kwargs):
         calls.append((texts, kwargs))

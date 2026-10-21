@@ -11,7 +11,7 @@ import time
 from collections import defaultdict,Counter
 from datetime import datetime,timedelta
 from bot_config import config
-from logger import logging
+from logger.logger import logging
 
 MAX_TOKENS=config.search.max_tokens
 CONTEXT_CHUNKS=config.search.context_chunks

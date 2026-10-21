@@ -28,7 +28,7 @@ from tui.shared import (
     load_memory_cache,
     tokenize,
 )
-from viz_live import (
+from dmn.viz_live import (
     discover_live_bot_names,
     fetch_live_snapshot,
     validate_live_payload,

@@ -1,4 +1,5 @@
 import asyncio
+from scheduling import background_work
 import random
 from collections import defaultdict
 import logging
@@ -8,7 +9,7 @@ from pydantic import BaseModel, Field
 from chunker import truncate_middle, clean_response
 from context import fit_ranked_entries
 from temporality import TemporalParser
-from thinking_trace import separate_thinking_traces, store_thinking_traces
+from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
 from fuzzywuzzy import fuzz
 try:
     from tools.chronpression import chronomic_filter as _chronomic_filter
@@ -126,7 +127,8 @@ class DMNProcessor:
         """Main DMN processing loop."""
         while self.enabled:
             try:
-                await self._generate_thought()
+                if self.runtime.processing_enabled:
+                    await self._generate_thought()
             except Exception as e:
                 self.logger.error(f"Error in DMN thought generation: {str(e)}")
             await asyncio.sleep(self.tick_rate)
@@ -145,17 +147,12 @@ class DMNProcessor:
             user_memory_counts.append((user_id, memory_count))
         # Sort by memory count for logging (highest first)
         user_memory_counts.sort(key=lambda x: x[1], reverse=True)
-        # Log top users by memory count with names
+        # Ranking diagnostics use stable owner IDs. Resolve the selected owner
+        # through the runtime's async user port when generating its thought.
         top_users = user_memory_counts[:5]  # Show top 5
         top_users_with_names = []
         for user_id, count in top_users:
-            try:
-                # Use sync cache lookup if available (Discord), else fall back to id string
-                get_user = getattr(self.runtime, 'get_user', None)
-                user = get_user(int(user_id)) if get_user else None
-                user_name = user.name if user else f"Unknown({user_id})"
-            except Exception:
-                user_name = f"Unknown({user_id})"
+            user_name = f"User({user_id})"
             top_users_with_names.append((user_name, count))
         
         self.logger.info(f"User memory ranking - Top users: {top_users_with_names}")
@@ -203,6 +200,7 @@ class DMNProcessor:
 
         return None
 
+    @background_work('runtime')
     async def _generate_thought(self):
         """Generate new thought through memory combination and insight generation."""
         max_retries = 8
@@ -251,7 +249,7 @@ class DMNProcessor:
                 return
             self.logger.info(f"dmn.orphan detected—delegating to spike")
             if self.runtime.spike_processor:
-                from spike import handle_orphaned_memory
+                from dmn.spike import handle_orphaned_memory
                 outcome = await handle_orphaned_memory(
                     self.runtime.spike_processor,
                     seed_memory,
@@ -278,17 +276,17 @@ class DMNProcessor:
                         if entry not in self.pending_seeds:
                             self.pending_seeds.append(entry)
                         self.logger.info(
-                            f"spike.grounded—queued successor under bot_uid={bot_uid} "
+                            f"dmn.spike.grounded—queued successor under bot_uid={bot_uid} "
                             f"mid={successor_mid}"
                         )
                     return
                 if outcome and outcome.release_recommended:
                     self.logger.info(
-                        f"spike.ungrounded action={outcome.action}—source dissolved"
+                        f"dmn.spike.ungrounded action={outcome.action}—source dissolved"
                     )
                     return
                 if outcome:
-                    self.logger.info("spike.incomplete—retaining unresolved seed for a later cycle")
+                    self.logger.info("dmn.spike.incomplete—retaining unresolved seed for a later cycle")
                     # Infrastructure/tool failure does not spend the source's
                     # remaining energy, but it does end this bounded DMN tick.
                     return

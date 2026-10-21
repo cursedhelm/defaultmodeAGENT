@@ -1,11 +1,10 @@
 import os
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import ClassVar, Set, Dict, Literal
-from logger import BotLogger
+from logger.logger import BotLogger
 from datetime import datetime, timedelta
-import discord
-from api_schema import PersistableModel, SamplingConfig, ProviderOptions
+from api_schema import PersistableModel, SamplingConfig, ProviderOptions, RequestTimeoutConfig
 
 # Force reload of .env file
 if os.path.exists('.env'):
@@ -37,6 +36,9 @@ class ProviderSettings(PersistableModel):
     model_name: str
     api_base: str | None = None
     require_auth: bool = False
+    timeouts: RequestTimeoutConfig = Field(default_factory=RequestTimeoutConfig)
+    model_list_timeout_seconds: float = Field(default=30, gt=0, le=300, description="Timeout for model discovery, including cold server catalogue scans")
+    model_list_cache_seconds: float = Field(default=60, ge=0, le=3600, description="Reuse discovered llama-server models across TUI selectors; zero disables caching")
     embedding_model: str | None = None
     embedding_api_base: str | None = None
     sampling: SamplingConfig = Field(default_factory=SamplingConfig)
@@ -217,7 +219,7 @@ class DMNConfig(BaseModel):
 class SpikeConfig(BaseModel):
     """Spike processor configuration - handles orphaned memory outreach"""
     enabled: bool = Field(default=True)
-    database_filename: str = Field(default='spike.sqlite3', min_length=1)
+    database_filename: str = Field(default='dmn.spike.sqlite3', min_length=1)
     context_n: int = Field(default=50, ge=1, description='Initial message count to compress per surface')
     max_expansion: int = Field(default=150, ge=1, description='Maximum message count for tie-breaking expansion')
     expansion_step: int = Field(default=25, ge=1, description='Step size when expanding context for ties')
@@ -314,6 +316,14 @@ class ReadingConfig(BaseModel):
     selection_limit: int = Field(default=5, ge=1, le=25)
     prior_scope: Literal['global', 'agent'] = Field(default='global')
 
+class CommandConfig(BaseModel):
+    """Platform-neutral command and self-action authority policy."""
+    system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
+    management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike' })
+    general_commands: Set[str] = Field(default={ 'summarize', 'ask_repo', 'repo_file_chat', 'analyze_file' })
+    bot_action_commands: Set[str] = Field(default={ 'help', 'dmn', 'reader', 'persona', 'add_memory', 'ask_repo', 'search_memories', 'kill', 'attention', 'todo', 'goal', 'todont' })
+
+
 class DiscordConfig(BaseModel):
     """Discord-specific configuration"""
     channel_id: str | None = Field(default=None)
@@ -322,86 +332,27 @@ class DiscordConfig(BaseModel):
     slash_guild_id: str | None = Field(default=None)
     global_slash_commands: bool = Field(default=False)
     
-    system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
-    management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike' })
-    general_commands: Set[str] = Field(default={ 'summarize', 'ask_repo', 'repo_file_chat', 'analyze_file' })
-    bot_action_commands: Set[str] = Field(default={ 'help', 'dmn', 'reader', 'persona', 'add_memory', 'ask_repo', 'search_memories', 'kill', 'attention', 'todo', 'goal', 'todont' })
+
+
+
 
     def has_command_permission(self, command_name: str, ctx) -> bool:
-        if command_name not in (
-            self.system_commands | 
-            self.management_commands | 
-            self.general_commands
-        ):
-            return False
-        # bot self-invocation - restricted to bot_action_commands
-        if ctx.author.bot:
-            return command_name in self.bot_action_commands
-        if command_name in self.general_commands:
-            return True
-        if isinstance(ctx.channel, discord.DMChannel):
-            has_admin = False
-            has_ally = False
-            for guild in ctx.bot.guilds:
-                member = guild.get_member(ctx.author.id)
-                if not member:
-                    continue
-                if (member.guild_permissions.administrator or 
-                    member.guild_permissions.manage_guild):
-                    has_admin = True
-                    break
-                if any(role.name == self.bot_manager_role for role in member.roles):
-                    has_ally = True
-            if command_name in self.system_commands:
-                return has_admin
-            if command_name in self.management_commands:
-                return has_admin or has_ally
-            return False
-        if (ctx.author.guild_permissions.administrator or 
-            ctx.author.guild_permissions.manage_guild):
-            return True
-        if (command_name in self.management_commands and
-            any(role.name == self.bot_manager_role for role in ctx.author.roles)):
-            return True
-        return False
+        from interactions import CommandRequest, SurfaceRef
+        from turns import identity_for
+        from agent_commands import command_allowed
+        adapter = ctx.bot._adapter
+        request = CommandRequest(command_name, '', adapter.identity(ctx.author), identity_for(ctx.bot),
+            SurfaceRef(str(ctx.channel.id), getattr(ctx.channel, 'name', 'DM'), 'discord', ctx.guild is None))
+        return command_allowed(request, config.commands)
 
     def has_interaction_permission(self, command_name: str, interaction) -> bool:
-        if command_name not in (
-            self.system_commands |
-            self.management_commands |
-            self.general_commands
-        ):
-            return False
-        user = interaction.user
-        if getattr(user, 'bot', False):
-            return command_name in self.bot_action_commands
-        if command_name in self.general_commands:
-            return True
-        if isinstance(interaction.channel, discord.DMChannel) or interaction.guild is None:
-            has_admin = False
-            has_ally = False
-            for guild in interaction.client.guilds:
-                member = guild.get_member(user.id)
-                if not member:
-                    continue
-                if (member.guild_permissions.administrator or
-                    member.guild_permissions.manage_guild):
-                    has_admin = True
-                    break
-                if any(role.name == self.bot_manager_role for role in member.roles):
-                    has_ally = True
-            if command_name in self.system_commands:
-                return has_admin
-            if command_name in self.management_commands:
-                return has_admin or has_ally
-            return False
-        permissions = getattr(user, 'guild_permissions', None)
-        if permissions and (permissions.administrator or permissions.manage_guild):
-            return True
-        if (command_name in self.management_commands and
-            any(role.name == self.bot_manager_role for role in getattr(user, 'roles', []))):
-            return True
-        return False
+        from interactions import CommandRequest, SurfaceRef
+        from turns import identity_for
+        from agent_commands import command_allowed
+        bot = interaction.client
+        request = CommandRequest(command_name, '', bot._adapter.identity(interaction.user), identity_for(bot),
+            SurfaceRef(str(interaction.channel_id), getattr(interaction.channel, 'name', 'DM'), 'discord', interaction.guild is None))
+        return command_allowed(request, config.commands)
     
 class PromptSchema(BaseModel):
     """Single source of truth for required prompt template variables.
@@ -447,17 +398,48 @@ class PromptSchema(BaseModel):
     }
 
 
+class BridgeRouteConfig(BaseModel):
+    source_platform: str
+    source_surface: str
+    target_platform: str
+    target_surface: str
+    include_private: bool = False
+    include_agents: bool = False
+
+
+class InteractionConfig(BaseModel):
+    """Cross-host coordination and explicitly configured identity/bridge policy."""
+    completed_turns: int = Field(default=2048, ge=1)
+    max_pending_turns: int = Field(default=64, ge=1)
+    pause_background_during_foreground: bool = Field(default=True, description="Defer background cognition while foreground turns are queued or active; finish any inference already running")
+    turn_timeout_seconds: float | None = Field(default=None, gt=0, description="Whole-turn deadline in seconds; null lets inference finish")
+    principal_aliases: Dict[str, str] = Field(default_factory=dict)
+    bridge_routes: list[BridgeRouteConfig] = Field(default_factory=list)
+
+    @field_validator('principal_aliases')
+    @classmethod
+    def valid_aliases(cls, aliases):
+        from interactions import canonical_key
+        for source, target in aliases.items():
+            if ':' not in source or ':' not in target or any(c in source + target for c in '\\ /\0'):
+                raise ValueError('Identity aliases must use namespaced principal keys')
+            canonical_key(source, aliases)
+        return aliases
+
+
 class TUIConfig(BaseModel):
     """Local room dispatch and managed media limits."""
     max_chain_turns: int = Field(default=12, ge=1, le=100)
     max_chain_depth: int = Field(default=8, ge=1, le=100)
     max_pending_turns: int = Field(default=64, ge=1)
-    turn_timeout_seconds: int = Field(default=300, ge=1)
+    turn_timeout_seconds: float | None = Field(default=None, gt=0, description="Local turn deadline in seconds; null lets inference finish")
     max_attachment_bytes: int = Field(default=100 * 1024 * 1024, ge=1)
 
 
 class BotConfig(BaseModel):
     """Main configuration container"""
+    commands: CommandConfig = Field(default_factory=CommandConfig)
+    interactions: InteractionConfig = Field(default_factory=InteractionConfig)
     api: APIConfig = Field(default_factory=APIConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
@@ -506,6 +488,13 @@ def config_scope(settings):
 
 def _merge_config(values, overrides):
     """Merge nested settings without dropping sibling provider defaults."""
+    # Migrate historical transport-scoped command policy without changing saved
+    # files. Explicit generic policy takes precedence over the old location.
+    if 'commands' in values and isinstance(overrides.get('discord'), dict):
+        legacy = {key: value for key, value in overrides['discord'].items() if key in CommandConfig.model_fields}
+        generic = overrides.get('commands', {})
+        if isinstance(generic, dict):
+            overrides = {**overrides, 'commands': {**legacy, **generic}}
     for key, value in overrides.items():
         if key not in values:
             continue

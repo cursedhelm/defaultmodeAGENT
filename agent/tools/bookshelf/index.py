@@ -89,7 +89,7 @@ def hybrid_rank(
                 {'vector': query_vector, 'start_char': 0, 'end_char': 1}]
             compatible = [passage for passage in passage_vectors if len(passage) == len(query_set[0]['vector'])]
             if compatible:
-                from embedding_service import coverage
+                from embedder.embedding_service import coverage
                 semantic = 0.5 * (coverage(query_set, [
                     {'vector': p, 'start_char': i, 'end_char': i + 1} for i, p in enumerate(compatible)]) + 1.0)
                 score = (blend * lexical_score) + ((1.0 - blend) * semantic)

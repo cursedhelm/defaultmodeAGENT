@@ -223,7 +223,7 @@ def test_no_persona_uses_the_ambiguous_context_placeholder():
 
 
 def test_api_sql_logging_is_off_thread_and_ordered(tmp_path, monkeypatch):
-    import log_store
+    import logger.log_store as log_store
     writer = log_store.SQLLogStore(tmp_path / "api.db", "test")
     caller = threading.get_ident()
     threads = []
@@ -246,7 +246,7 @@ def test_api_sql_logging_is_off_thread_and_ordered(tmp_path, monkeypatch):
 
 def test_api_sql_logger_rejects_records_after_shutdown(tmp_path):
     import pytest
-    from log_store import SQLLogStore
+    from logger.log_store import SQLLogStore
     writer = SQLLogStore(tmp_path / "api.db", "test")
     writer.shutdown()
     with pytest.raises(RuntimeError, match="closed"):

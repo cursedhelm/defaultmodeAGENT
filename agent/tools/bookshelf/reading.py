@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from scheduling import background_work
 import logging
 import re
 from collections import Counter
@@ -11,11 +12,11 @@ from typing import Any
 import yaml
 
 from api_schema import ToolSpec
-from attention import format_themes_for_prompt
+from dmn.attention import format_themes_for_prompt
 from chunker import clean_response, truncate_middle
 from context import build_memory_context, fit_ranked_entries, rerank_if_enabled
 from temporality import TemporalParser
-from thinking_trace import separate_thinking_traces, store_thinking_traces
+from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
 from tools.bookshelf.models import ReadingEvent
 
 
@@ -54,7 +55,7 @@ class ReadingProcessor:
 
     @staticmethod
     def _load_yaml(filename: str) -> dict[str, str]:
-        path = Path(__file__).resolve().parent / "prompts" / filename
+        path = Path(__file__).resolve().parents[2] / "prompts" / filename
         with path.open("r", encoding="utf-8") as handle:
             return yaml.safe_load(handle) or {}
 
@@ -146,6 +147,7 @@ class ReadingProcessor:
             kwargs["model_override"] = self.config.reader_model
         return kwargs
 
+    @background_work('runtime')
     async def process_once(self) -> bool:
         await self._sync_pending_memories()
         await self.bookshelf.ingest_pending(limit=1)

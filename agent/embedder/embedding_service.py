@@ -20,9 +20,9 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from bot_config import EmbeddingConfig, config
-from embedding_preparation import (NativeCounter, embedding_prefix, embedding_model_limit,
+from embedder.embedding_preparation import (NativeCounter, embedding_prefix, embedding_model_limit,
                                    EmbeddingCapacityError, EMBEDDING_PREPARATION_VERSION)
-from embedding_passages import split_passages, PASSAGE_VERSION
+from embedder.embedding_passages import split_passages, PASSAGE_VERSION
 from runtime_lease import RuntimeLease
 from tokenizer import count_tokens
 

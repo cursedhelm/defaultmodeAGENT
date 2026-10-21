@@ -9,7 +9,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 from context import fit_ranked_entries
-from memory import UserMemoryIndex
+from dmn.memory import UserMemoryIndex
 from tokenizer import count_tokens
 
 

@@ -11,7 +11,7 @@ from collections import defaultdict, Counter
 
 from github import Github
 
-from memory import CacheManager
+from dmn.memory import CacheManager
 
 # Update imports
 from bot_config import config

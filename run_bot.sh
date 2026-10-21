@@ -60,7 +60,7 @@ handle_ollama() {
     read -p "Enter DMN model name (or press Enter for main model): " dmn_model
     
     # Build command with DMN options
-    cmd="python agent/discord_bot.py --api ollama --bot-name \"$bot_name\""
+    cmd="python agent/discord/discord_bot.py --api ollama --bot-name \"$bot_name\""
     if [ -n "$model" ]; then
         cmd="$cmd --model \"$model\""
     fi
@@ -100,7 +100,7 @@ handle_api() {
     read -p "Enter DMN model name (or press Enter for main model): " dmn_model
     
     # Build command with DMN options
-    cmd="python agent/discord_bot.py --api \"$api_name\" --bot-name \"$bot_name\""
+    cmd="python agent/discord/discord_bot.py --api \"$api_name\" --bot-name \"$bot_name\""
     if [ -n "$model" ]; then
         cmd="$cmd --model \"$model\""
     fi

@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 from bot_config import EmbeddingConfig
-from embedding_preparation import embedding_model_limit
+from embedder.embedding_preparation import embedding_model_limit
 
 
 def preferred_profile() -> EmbeddingConfig:

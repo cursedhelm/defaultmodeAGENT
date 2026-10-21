@@ -286,8 +286,8 @@ def test_openai_responses_routing_and_default_effort(monkeypatch, model, effort)
 def test_api_log_columns_record_applied_sampling_and_preserve_requested_values(tmp_path):
     import json
     from contextlib import closing
-    from log_store import SQLLogStore
-    from log_database import connect
+    from logger.log_store import SQLLogStore
+    from logger.log_database import connect
 
     store = SQLLogStore(tmp_path / "b.db", "b")
     requested = {"temperature": 1.4, "top_p": 0.9}
@@ -474,7 +474,9 @@ def test_openai_reasoning_tools_use_responses_protocol(monkeypatch):
             setattr(api_client.api, name, getattr(old_state, name))
 
     first, second = capture["requests"]
-    assert capture["client"] == {"api_key": "key", "max_retries": 0}
+    assert capture["client"]["api_key"] == "key"
+    assert capture["client"]["max_retries"] == 0
+    assert capture["client"]["timeout"].read is None
     assert first["instructions"] == "You are Loop."
     assert first["max_output_tokens"] == 321
     assert first["reasoning"] == {"effort": "medium", "summary": "auto"}
@@ -894,6 +896,22 @@ def test_video_content_uses_each_server_extension(tmp_path):
         "type": "input_video",
         "input_video": {"data": "dmlkZW8="},
     }
+
+
+def test_llama_server_placeholder_is_accepted_by_studio_and_explicit_auth_is_preserved(monkeypatch):
+    from bot_config import BotConfig, config_scope
+    settings = BotConfig()
+    monkeypatch.delenv('LLAMA_SERVER_API_KEY', raising=False)
+    with config_scope(settings):
+        resolved = api_client.get_api_config('llama-server')
+        assert resolved.api_key == 'not-needed'
+        assert api_client._openai_compat_key('llama-server', resolved.api_key) == 'not-needed'
+        assert api_client._openai_compat_key('llama-server', None) == 'not-needed'
+        settings.providers.llama_server.require_auth = True
+        with pytest.raises(OSError, match='LLAMA_SERVER_API_KEY'):
+            api_client.get_api_config('llama-server')
+        monkeypatch.setenv('LLAMA_SERVER_API_KEY', 'explicit-test-key')
+        assert api_client.get_api_config('llama-server').api_key == 'explicit-test-key'
 
 
 def test_local_unsloth_uses_no_auth_sentinel_and_request_level_media(tmp_path, monkeypatch):

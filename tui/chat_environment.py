@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from adapters.base import HistoryMessage, NormalizedAttachment, NormalizedMessage
 from adapters.tui_adapter import TUIAdapter
 from bot_config import config_scope
+from interactions import Capabilities, Output, should_respond
+from turns import coordinator_for
 
 
 def mentioned_participants(text, members):
@@ -35,16 +37,21 @@ class AgentSession:
 
 
 class RoomAdapter(TUIAdapter):
+    capabilities = Capabilities(artifacts=True, private_delivery=True, delivery_ids=True)
     def __init__(self, environment, session, trigger):
         super().__init__(lambda *_: None, session.runtime.user_names)
         self.environment, self.session, self.trigger = environment, session, trigger
         self.failed = False
 
     async def send(self, channel_id, text):
-        # Core status and error output must never cause another bot turn.
-        if text.startswith(("An error occurred", "Error ")):
-            self.failed = True
         self.environment.status(channel_id, text, root_id=self.trigger["root_id"])
+
+    async def deliver(self, output: Output):
+        from tui.chat_surfaces import LocalSurfaces
+        self.failed = self.failed or output.kind == 'error'
+        output = replace(output, root_id=output.root_id or self.trigger['root_id'],
+                         depth=self.trigger['depth'] + 1)
+        return await LocalSurfaces(self.environment, self.session.runtime).deliver(output)
 
     async def send_response(self, channel_id, text):
         await self.environment.publish(channel_id, self.session.participant["id"],
@@ -64,15 +71,14 @@ class RoomAdapter(TUIAdapter):
 
     async def invoke_embedded_commands(self, response, msg):
         from tui.chat_commands import execute_command
-        for line in response.splitlines():
-            if line.strip().startswith("!"):
-                await execute_command(self.environment, self.session, self.trigger,
-                                      line.strip()[1:], self_action=True)
+        from interactions import embedded_commands
+        for command in embedded_commands(response, self.session.runtime.settings.commands.bot_action_commands):
+            await execute_command(self.environment, self.session, self.trigger, command, self_action=True)
 
 
 class ChatEnvironment:
     def __init__(self, repository, on_event=None, *, max_chain_turns=12, max_depth=8,
-                 turn_timeout=300, max_pending=64):
+                 turn_timeout=None, max_pending=64):
         self.repository, self.on_event = repository, on_event
         self.sessions = {}
         self.tasks = set()
@@ -86,9 +92,16 @@ class ChatEnvironment:
         if self.on_event:
             self.on_event(event)
 
-    def status(self, room_id, content, root_id=None):
-        event = self.repository.append(room_id, None, content, kind="status", root_id=root_id)
+    def attach_bridge(self, bridge, profile):
+        session = self.sessions[profile.casefold()]
+        bridge.register('tui', session.runtime, session.runtime.surface_gateway)
+        self.bridge = bridge
+
+    def status(self, room_id, content, root_id=None, attachment_ids=()):
+        event = self.repository.append(room_id, None, content, kind="status", root_id=root_id,
+                                       attachment_ids=attachment_ids)
         self.emit(event)
+        return event
 
     def register(self, runtime, memory_index, prompt_formats, system_prompts):
         key = runtime.agent_name.casefold()
@@ -98,6 +111,12 @@ class ChatEnvironment:
         participant = self.repository.ensure_participant(participant_id, runtime.agent_name, "agent", runtime.agent_name)
         runtime._agent_id = participant_id
         runtime.environment = self
+        runtime.memory_index = memory_index
+        runtime.prompt_formats, runtime.system_prompts = prompt_formats, system_prompts
+        from tui.chat_surfaces import LocalSurfaces
+        runtime.surface_gateway = LocalSurfaces(self, runtime)
+        from delivery import DeliveryLedger
+        runtime.delivery_ledger = DeliveryLedger(self.repository.path.parent / f'delivery_{participant_id.replace(":", "_")}.sqlite3')
         session = AgentSession(participant, runtime, memory_index, prompt_formats, system_prompts)
         session.ready.set()
         self.sessions[key] = session
@@ -108,7 +127,8 @@ class ChatEnvironment:
         ids = {p["id"] for p in self.repository.members(room_id)}
         return [s for s in self.sessions.values() if s.participant["id"] in ids]
 
-    async def publish(self, room_id, author_id, text, *, reply_id=None, attachment_ids=(), root_id=None, depth=0):
+    async def publish(self, room_id, author_id, text, *, reply_id=None, attachment_ids=(), root_id=None, depth=0,
+                      source_platform=None, source_message_id=None):
         if self._closing:
             raise RuntimeError("chat environment is closing")
         members = self.repository.members(room_id)
@@ -126,18 +146,26 @@ class ChatEnvironment:
             return None
         mentions = mentioned_participants(text, members)
         event = self.repository.append(room_id, author_id, text, mentions=mentions,
-            reply_id=reply_id, root_id=root_id, depth=depth, attachment_ids=attachment_ids)
+            reply_id=reply_id, root_id=root_id, depth=depth, attachment_ids=attachment_ids,
+            source_platform=source_platform, source_message_id=source_message_id)
         reply = self.repository.message(event["reply_id"]) if event["reply_id"] else None
         # A reply addresses its original speaker without changing explicit mention metadata.
         reply_author_id = reply["author_id"] if reply and reply["kind"] == "utterance" else None
         self.emit(event)
+        bridge = getattr(self, 'bridge', None)
+        if bridge:
+            runtime = bridge.endpoints['tui'][0]
+            if runtime.surface_gateway.surface(room_id):
+                session = self.sessions[runtime.agent_name.casefold()]
+                await bridge.forward(replace(self.normalized(event, session), content=event['content']))
         bot_command = re.match(r"^@([\w.-]+)\s+!(.*)$", text, re.S) if author['kind'] == 'agent' else None
         if event["root_id"] in self._stopped:
             return event
         for session in self.connected_members(room_id):
             if session.participant["id"] == author_id:
                 continue
-            addressed = session.participant["id"] in mentions or session.participant["id"] == reply_author_id
+            normalized = self.normalized(event, session)
+            addressed = should_respond(normalized, session.participant['id'])
             if bot_command:
                 if bot_command.group(1).casefold() == session.participant['handle'].casefold():
                     self.enqueue(session, {**event, 'command': bot_command.group(2)})
@@ -145,12 +173,12 @@ class ChatEnvironment:
             if author["kind"] == "human" and not addressed:
                 addressed = self.repository.room(room_id)["kind"] == "dm"
                 if not addressed and getattr(session.runtime, "attention_enabled", True):
-                    from attention import check_attention_triggers_fuzzy
+                    from dmn.attention import check_attention_triggers_fuzzy
                     with config_scope(session.runtime.settings):
                         addressed = await asyncio.to_thread(check_attention_triggers_fuzzy, text,
                             session.system_prompts.get("attention_triggers", []),
                             memory_index=session.memory_index, user_id=author_id)
-            if addressed:
+            if should_respond(normalized, session.participant['id'], attention=addressed):
                 self.enqueue(session, event)
         return event
 
@@ -205,16 +233,27 @@ class ChatEnvironment:
             content = f"[@{event['author_name']} replying to @{reply_msg.author_name}'s message: {reply_msg.content}]\n\n{content}"
         return NormalizedMessage(id=event["id"], content=content, author_id=author["id"],
             author_name=event["author_name"], channel_id=room["id"], channel_name=room["name"],
-            guild_name="Local workspace", is_dm=room["kind"] == "dm", mentions_bot=True,
+            guild_name="Local workspace", is_dm=room["kind"] == "dm",
+            mentions_bot=session.participant['id'] in self.repository.mention_ids(event['id']),
             author_is_bot=author["kind"] == "agent", mentioned_ids=self.repository.mention_ids(event["id"]),
-            attachments=attachments, reply_to=reply_msg, platform="tui", turn_id=str(uuid.uuid4()))
+            attachments=attachments, reply_to=reply_msg, platform="tui", turn_id=str(uuid.uuid4()),
+            actor=session.runtime.identity_for_participant(author['id']),
+            targets=[session.runtime.identity_for_participant(pid) for pid in self.repository.mention_ids(event['id'])],
+            root_id=event.get('root_id'), kind=event.get('kind', 'utterance'),
+            source_platform=event.get('source_platform'), source_message_id=event.get('source_message_id'),
+            created_at=datetime.fromisoformat(event['created_at']) if event.get('created_at') else None)
 
     async def _run_turn(self, session, event):
         from agent_core import process_message
         from tui.chat_repository import now
         status, error = "completed", None
         try:
-            async with session.lock:
+            async with coordinator_for(session.runtime).turn(event['id'],
+                {'platform': 'tui', 'channel_id': event['room_id'], 'source_message_id': event['id'],
+                 'root_id': event['root_id']}) as admitted, session.lock:
+                if not admitted:
+                    status = 'cancelled'
+                    return
                 await session.ready.wait()
                 if event["root_id"] in self._stopped or session.participant["id"] not in {p["id"] for p in self.repository.members(event["room_id"])}:
                     status = "cancelled"
@@ -230,7 +269,8 @@ class ChatEnvironment:
                 session.runtime.turn_metadata = {"platform": "tui", "channel_id": msg.channel_id,
                     "turn_id": msg.turn_id, "source_message_id": msg.id, "root_id": event["root_id"]}
                 with config_scope(session.runtime.settings):
-                    timeout = min(self.turn_timeout, session.runtime.settings.tui.turn_timeout_seconds)
+                    deadlines = [value for value in (self.turn_timeout, session.runtime.settings.tui.turn_timeout_seconds) if value is not None]
+                    timeout = min(deadlines) if deadlines else None
                     if event.get('command'):
                         from tui.chat_commands import execute_command
                         await asyncio.wait_for(execute_command(self, session, event, event['command'], operator=False), timeout)

@@ -7,7 +7,7 @@ AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-from log_export import read_recent_jsonl
+from logger.log_export import read_recent_jsonl
 
 
 def test_short_jsonl_export_is_complete(tmp_path):

@@ -1,12 +1,13 @@
 """Energy-bounded SEEKING for associations the DMN can no longer resolve.
 
-Each episode exposes only eligible Discord surfaces, related users, scoped
+Each episode exposes only eligible surfaces, related identities, scoped
 memory search, and the agent's authorized background tools. Its action and
 private reflection are persisted through a SQLite outbox before graph cleanup.
 """
 
 
 import asyncio
+from scheduling import background_work
 import hashlib
 import json
 import os
@@ -22,27 +23,25 @@ import yaml
 import re
 from tools.chronpression import chronomic_filter
 from chunker import truncate_middle, clean_response
-from discord_utils import sanitize_mentions, format_discord_mentions
-from attention import format_themes_for_prompt, get_current_themes
+from dmn.attention import format_themes_for_prompt, get_current_themes
 from temporality import TemporalParser
-from thinking_trace import separate_thinking_traces, store_thinking_traces
+from dmn.thinking_trace import separate_thinking_traces, store_thinking_traces
 from bot_config import config as bot_config
-from memory import AtomicSaver
+from dmn.memory import AtomicSaver
 from api_schema import ToolSpec
 from tools.bundle import AgentToolBundle, merge_tool_bundles
-from tools.bookshelf.toolset import build_bookshelf_tool_bundle
-from tools.todos.models import Principal, TodoRequestContext
-from tools.todos.toolset import build_todo_tool_bundle
+from tools.todos.models import Principal
 from tools.spike.models import SpikeActionEvent, SpikeActionOutcome, SpikeExecution
 from tools.spike.repository import SpikeRepository
 from context import (
-    fetch_history_with_reactions,
     process_history_dual,
     build_memory_context,
     build_conversation_context,
     rerank_if_enabled
 )
-import discord
+from interactions import Identity, SurfaceRef
+from adapters.surfaces import gateway_for
+from turns import coordinator_for
 
 
 class SpikePrompts(BaseModel):
@@ -77,14 +76,11 @@ PROMPTS = SpikePrompts()
 
 
 def channel_location(channel) -> str:
-    """Discord DMs are messageable surfaces without a name or guild."""
-    if hasattr(channel, "location"):
+    if hasattr(channel, 'location'):
         return channel.location
-    if isinstance(channel, discord.TextChannel):
-        return PROMPTS.location_channel.format(
-            channel_name=channel.name, guild_name=channel.guild.name,
-        )
-    return PROMPTS.location_dm
+    # Structural compatibility for callers with an old channel value.
+    guild = getattr(channel, 'guild', None)
+    return f"#{channel.name} in {guild.name}" if guild else 'DM'
 
 
 class SpikeToolInput(BaseModel):
@@ -102,7 +98,7 @@ class SpikeSilenceInput(SpikeToolInput):
 
 @dataclass
 class Surface:
-    channel: discord.abc.Messageable
+    channel: SurfaceRef
     last_engaged: datetime
     compressed: str = ""
     raw_conversation: str = ""
@@ -160,7 +156,7 @@ class SpikeProcessor:
 
     @staticmethod
     def _load_action_yaml(filename: str) -> dict[str, str]:
-        path = Path(__file__).resolve().parent / "prompts" / filename
+        path = Path(__file__).resolve().parents[1] / "prompts" / filename
         with path.open("r", encoding="utf-8") as handle:
             return yaml.safe_load(handle) or {}
 
@@ -185,7 +181,7 @@ class SpikeProcessor:
             try:
                 with open(self.engagement_log_path, 'rb') as f:
                     data = pickle.load(f)
-                self.logger.info(f"spike.engagement.load path={self.engagement_log_path} entries={len(data)}")
+                self.logger.info(f"dmn.spike.engagement.load path={self.engagement_log_path} entries={len(data)}")
                 print(f"\n[spike] loaded engagement log: {len(data)} entries from {self.engagement_log_path}")
                 for cid, ts in sorted(data.items(), key=lambda x: x[1], reverse=True):
                     age = datetime.now() - ts
@@ -195,7 +191,7 @@ class SpikeProcessor:
                 log.update(data)
                 return log
             except Exception as e:
-                self.logger.warning(f"spike.engagement.load.err path={self.engagement_log_path} msg={e}")
+                self.logger.warning(f"dmn.spike.engagement.load.err path={self.engagement_log_path} msg={e}")
                 print(f"[spike] ERROR loading engagement log: {e}")
         else:
             print(f"[spike] no engagement log found at {self.engagement_log_path} — starting fresh")
@@ -212,48 +208,25 @@ class SpikeProcessor:
         self._saver.request()
 
     def get_recent_surfaces(self) -> List[Surface]:
-        now = datetime.now()
-        cutoff = now - timedelta(hours=self.config.recency_window_hours)
-        surfaces = []
+        cutoff = datetime.now() - timedelta(hours=self.config.recency_window_hours)
         with self._mut:
             items = list(self.engagement_log.items())
-        print(f"\n[spike] get_recent_surfaces: {len(items)} log entries, recency_window={self.config.recency_window_hours}h, cutoff={cutoff.strftime('%Y-%m-%d %H:%M:%S')}")
-        for cid, ts in items:
-            if ts < cutoff:
-                print(f"  SKIP  channel_id={cid}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}  (older than cutoff)")
-                continue
-            gateway = getattr(self.bot, "surface_gateway", None)
-            ch = gateway.surface(cid) if gateway else self.bot.get_channel(cid)
-            if ch and (gateway or isinstance(ch, (discord.TextChannel, discord.DMChannel))):
-                surfaces.append(Surface(channel=ch, last_engaged=ts))
-                print(f"  OK    channel_id={cid}  location={channel_location(ch)}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}")
-            else:
-                print(f"  MISS  channel_id={cid}  ts={ts.strftime('%Y-%m-%d %H:%M:%S')}  (bot.get_channel returned {ch!r})")
-        surfaces.sort(key=lambda s: s.last_engaged, reverse=True)
-        print(f"[spike] viable surfaces: {len(surfaces)}/{len(items)}")
+        gateway = gateway_for(self.bot)
+        surfaces = []
+        for cid, timestamp in items:
+            if timestamp >= cutoff:
+                surface = gateway.surface(str(cid))
+                if surface is not None:
+                    surfaces.append(Surface(surface, timestamp))
+        surfaces.sort(key=lambda surface: surface.last_engaged, reverse=True)
         return surfaces[:self.config.max_surfaces]
 
-    async def fetch_channel_messages(self, channel: discord.abc.Messageable, limit: int) -> list[str]:
-        """Fetch messages from channel, returns list of formatted message strings."""
-        gateway = getattr(self.bot, "surface_gateway", None)
-        if gateway:
-            return await gateway.history(channel, limit)
-        msgs = []
+    async def fetch_channel_messages(self, channel: SurfaceRef, limit: int) -> list[str]:
         try:
-            async for msg in channel.history(limit=limit):
-                if msg.author == self.bot.user:
-                    continue
-                content = msg.content.strip()
-                if not content:
-                    continue
-                mentions = list(msg.mentions) + list(msg.channel_mentions) + list(msg.role_mentions)
-                sanitized = sanitize_mentions(content, mentions)
-                msgs.append(f"@{msg.author.name}: {sanitized}")
-        except (discord.Forbidden, discord.HTTPException) as e:
-            self.logger.warning(f"spike.fetch.err channel={channel.id} msg={e}")
+            return await gateway_for(self.bot).history(channel, limit)
+        except Exception as exc:
+            self.logger.warning(f'dmn.spike.fetch.err channel={channel.id} msg={exc}')
             return []
-        msgs.reverse()
-        return msgs
 
     async def prefetch_surfaces(self, surfaces: List[Surface]) -> Dict[int, ChannelMessageBuffer]:
         """Batch fetch messages for all surfaces at max_expansion count (one API call per channel)."""
@@ -274,12 +247,12 @@ class SpikeProcessor:
 
         for result in results:
             if isinstance(result, Exception):
-                self.logger.warning(f"spike.prefetch.err msg={result}")
+                self.logger.warning(f"dmn.spike.prefetch.err msg={result}")
                 continue
             channel_id, buffer = result
             buffers[channel_id] = buffer
 
-        self.logger.info(f"spike.prefetch.ok channels={len(buffers)} max_n={self.config.max_expansion}")
+        self.logger.info(f"dmn.spike.prefetch.ok channels={len(buffers)} max_n={self.config.max_expansion}")
         return buffers
 
     async def compress_surface_from_buffer(self, surface: Surface, buffer: ChannelMessageBuffer, n: int) -> str:
@@ -299,7 +272,7 @@ class SpikeProcessor:
             )
             return compressed
         except Exception as e:
-            self.logger.warning(f"spike.chronpress.err msg={e}")
+            self.logger.warning(f"dmn.spike.chronpress.err msg={e}")
             return truncate_middle(raw, max_tokens=500)
 
     async def compress_surface(self, surface: Surface, n: int) -> str:
@@ -316,7 +289,7 @@ class SpikeProcessor:
             )
             return compressed
         except Exception as e:
-            self.logger.warning(f"spike.chronpress.err msg={e}")
+            self.logger.warning(f"dmn.spike.chronpress.err msg={e}")
             return truncate_middle(raw, max_tokens=500)
 
     def extract_memory_content(self, memory: str) -> str:
@@ -373,13 +346,13 @@ class SpikeProcessor:
         tw = self.config.theme_weight
         final = (1 - tw) * min(1.0, score) + tw * theme_score
 
-        self.logger.debug(f"spike.score bm25={score:.3f} theme={theme_score:.3f} final={final:.3f}")
+        self.logger.debug(f"dmn.spike.score bm25={score:.3f} theme={theme_score:.3f} final={final:.3f}")
         return final
 
     async def find_targets(self, orphaned_memory: str) -> List[Surface]:
         surfaces = self.get_recent_surfaces()
         if not surfaces:
-            self.logger.info("spike.no_surfaces")
+            self.logger.info("dmn.spike.no_surfaces")
             return []
 
         # Batch prefetch all channels at max_expansion (one API call per channel)
@@ -398,7 +371,7 @@ class SpikeProcessor:
             viable = [s for s in surfaces if s.score >= self.config.match_threshold]
             if not viable:
                 max_score = max((s.score for s in surfaces), default=0.0)
-                self.logger.info(f"spike.no_viable n={n} max_score={max_score:.3f}")
+                self.logger.info(f"dmn.spike.no_viable n={n} max_score={max_score:.3f}")
                 n += self.config.expansion_step
                 continue
             if len(viable) == 1 or n >= self.config.max_expansion:
@@ -408,7 +381,7 @@ class SpikeProcessor:
             if len(ties) == 1:
                 break
             n += self.config.expansion_step
-            self.logger.info(f"spike.expand n={n} ties={len(ties)}")
+            self.logger.info(f"dmn.spike.expand n={n} ties={len(ties)}")
         if not viable:
             self.logger.log({
                 'event': 'spike_no_target',
@@ -427,7 +400,7 @@ class SpikeProcessor:
         if not viable:
             return None
         target = viable[0]
-        self.logger.info(f"spike.target channel={target.channel.id} score={target.score:.3f}")
+        self.logger.info(f"dmn.spike.target channel={target.channel.id} score={target.score:.3f}")
         self.logger.log({
             'event': 'spike_target_found',
             'orphaned_memory': orphaned_memory[:300],
@@ -469,73 +442,15 @@ class SpikeProcessor:
         value.pop("title", None)
         return value
 
-    @staticmethod
-    def _principal(user) -> Principal:
-        return Principal(
-            key=getattr(user, "principal_key", None) or f"discord:{user.id}",
-            display_name=getattr(user, "display_name", None) or user.name,
-            is_bot=bool(getattr(user, "bot", False)),
-        )
+    async def _related_users(self, source_user_id: str, memory: str) -> Dict[str, Identity]:
+        return await gateway_for(self.bot).related_users(source_user_id, memory)
 
-    async def _related_users(self, source_user_id: str, memory: str) -> Dict[str, Any]:
-        gateway = getattr(self.bot, "surface_gateway", None)
-        if gateway:
-            return await gateway.related_users(source_user_id, memory)
-        users: Dict[str, Any] = {}
-        bot_user = getattr(self.bot, "user", None)
-        if source_user_id and (bot_user is None or str(bot_user.id) != str(source_user_id)):
-            try:
-                user = await self.bot.fetch_user(int(source_user_id))
-                if user:
-                    users[str(user.id)] = user
-            except Exception:
-                pass
-
-        mentioned_names = {name.casefold() for name in re.findall(r"@([\w.\-]+)", memory)}
-        get_all_members = getattr(self.bot, "get_all_members", None)
-        if mentioned_names and get_all_members:
-            for member in get_all_members():
-                names = {
-                    str(getattr(member, "name", "")).casefold(),
-                    str(getattr(member, "display_name", "")).casefold(),
-                }
-                if mentioned_names & names and (bot_user is None or member.id != bot_user.id):
-                    users[str(member.id)] = member
-        return users
-
-    def _background_tool_bundle(self, related_users: Dict[str, Any]):
-        if getattr(self.bot, "surface_gateway", None):
-            return self.bot.build_background_tools(related_users) if self.config.allow_agent_tools else None
-        bot_user = getattr(self.bot, "user", None)
-        if not bot_user or not self.config.allow_agent_tools:
+    def _background_tool_bundle(self, related_users):
+        if not self.config.allow_agent_tools:
             return None
-        agent = self._principal(bot_user)
-        known_targets: dict[str, Principal] = {}
-        for user in related_users.values():
-            principal = self._principal(user)
-            known_targets[str(user.id)] = principal
-            known_targets[principal.key] = principal
-            known_targets[principal.display_name.casefold()] = principal
-            known_targets[str(getattr(user, "name", "")).casefold()] = principal
+        return self.bot.build_background_tools(related_users)
 
-        bundles = []
-        todo_service = getattr(self.bot, "todo_service", None)
-        if todo_service is not None:
-            context = TodoRequestContext(
-                actor=agent, agent=agent, source="spike",
-                known_targets=known_targets,
-            )
-            bundles.append(build_todo_tool_bundle(todo_service, context))
-        bookshelf = getattr(self.bot, "bookshelf_service", None)
-        if bookshelf is not None:
-            reader_id = str(
-                getattr(self.bot, "reader_id", None)
-                or getattr(self.bot, "agent_name", None)
-                or "default"
-            )
-            bundles.append(build_bookshelf_tool_bundle(bookshelf, reader_id))
-        return merge_tool_bundles(*bundles)
-
+    @background_work('bot')
     async def process_orphan(
         self,
         orphaned_memory: str,
@@ -585,7 +500,7 @@ class SpikeProcessor:
             try:
                 await self._reflect_action_event(event, source_name)
             except Exception as exc:
-                self.logger.error(f"spike.action.reflect.err event={event.id} msg={exc}")
+                self.logger.error(f"dmn.spike.action.reflect.err event={event.id} msg={exc}")
             refreshed = await asyncio.to_thread(self.repository.get, event.id) or event
             self.logger.log({
                 "event": "spike_energy_exhausted",
@@ -610,8 +525,8 @@ class SpikeProcessor:
         related_users = await self._related_users(source_user_id, orphaned_memory)
         user_by_id = {
             user_id: user for user_id, user in related_users.items()
-            if getattr(user, "id", None) != getattr(getattr(self.bot, "user", None), "id", None)
-            and not bool(getattr(user, "bot", False))
+            if str(user.id) != str(self.bot.agent_id)
+            and not user.is_bot
         }
 
         surface_lines = []
@@ -679,10 +594,7 @@ class SpikeProcessor:
                         raise RuntimeError("outward-message cooldown is active")
                     surface = surface_by_id[channel_id]
                     channel = surface.channel
-                    formatted = content if getattr(self.bot, "surface_gateway", None) else format_discord_mentions(
-                        content, getattr(channel, "guild", None),
-                        self.bot.mentions_enabled, self.bot,
-                    )
+                    formatted = content
                     await on_gateway(self._send_chunked(channel, formatted))
                     self.last_spike = now
                     self.log_engagement(channel.id)
@@ -726,12 +638,11 @@ class SpikeProcessor:
                     if (now - self.last_spike).total_seconds() < self.config.cooldown_seconds:
                         raise RuntimeError("outward-message cooldown is active")
                     user = user_by_id[user_id]
-                    gateway = getattr(self.bot, "surface_gateway", None)
-                    sent_message = await on_gateway(gateway.message_user(user, content) if gateway else user.send(content))
+                    gateway = gateway_for(self.bot)
+                    sent_message = await on_gateway(gateway.message_user(user, content))
                     self.last_spike = now
-                    sent_channel = getattr(sent_message, "channel", None)
-                    if sent_channel is not None:
-                        self.log_engagement(sent_channel.id)
+                    if sent_message.channel_id:
+                        self.log_engagement(sent_message.channel_id)
                     result = {
                         "sent": True, "user_id": user_id,
                         "user_name": getattr(user, "name", user_id), "content": content,
@@ -868,7 +779,7 @@ class SpikeProcessor:
             )
             _, traces = separate_thinking_traces(response)
             await store_thinking_traces(
-                self.memory_index, str(getattr(self.bot, "agent_id", None) or self.bot.user.id), (getattr(self.bot, "agent_name", None) or self.bot.user.name), traces
+                self.memory_index, str(self.bot.agent_id), self.bot.agent_name, traces
             )
         except Exception as exc:
             successful = [execution for execution in event.executions if execution.ok]
@@ -961,7 +872,7 @@ class SpikeProcessor:
         try:
             await self._reflect_action_event(event, source_name)
         except Exception as exc:
-            self.logger.error(f"spike.action.reflect.err event={event.id} msg={exc}")
+            self.logger.error(f"dmn.spike.action.reflect.err event={event.id} msg={exc}")
 
         refreshed = await asyncio.to_thread(self.repository.get, event.id) or event
         self.logger.log({
@@ -982,6 +893,7 @@ class SpikeProcessor:
             reflection_memory=refreshed.memory_text,
         )
 
+    @background_work('bot')
     async def _reflect_action_event(self, event: SpikeActionEvent, source_name: str | None = None) -> None:
         source_name = source_name or await self.bot.resolve_user(event.source_user_id)
         action_context = json.dumps(
@@ -1015,7 +927,7 @@ class SpikeProcessor:
         )
         reflection, traces = separate_thinking_traces(response)
         await store_thinking_traces(
-            self.memory_index, str(getattr(self.bot, "agent_id", None) or self.bot.user.id), (getattr(self.bot, "agent_name", None) or self.bot.user.name), traces
+            self.memory_index, str(self.bot.agent_id), self.bot.agent_name, traces
         )
         reflection = clean_response(reflection).strip()
         if not reflection:
@@ -1035,7 +947,7 @@ class SpikeProcessor:
             already_present = event.memory_text in self.memory_index.memories
         if not already_present:
             await self.memory_index.add_memory_async(
-                str(getattr(self.bot, "agent_id", None) or self.bot.user.id), event.memory_text
+                str(self.bot.agent_id), event.memory_text
             )
         await asyncio.to_thread(self.repository.mark_synced, event.id)
 
@@ -1050,12 +962,13 @@ class SpikeProcessor:
             try:
                 await self._reflect_action_event(event)
             except Exception as exc:
-                self.logger.error(f"spike.action.recover.err event={event.id} msg={exc}")
+                self.logger.error(f"dmn.spike.action.recover.err event={event.id} msg={exc}")
 
+    @background_work('bot')
     async def process_spike(self, event: SpikeEvent) -> Optional[str]:
         now = datetime.now()
         if (now - self.last_spike).total_seconds() < self.config.cooldown_seconds:
-            self.logger.info("spike.cooldown")
+            self.logger.info("dmn.spike.cooldown")
             return None
         self.last_spike = now
         channel = event.target.channel
@@ -1067,10 +980,9 @@ class SpikeProcessor:
         # prompt verbatim, so including it here just biases retrieval toward its own
         # semantic neighbours instead of memories relevant to the conversation.
         search_key = event.surface_seed
-        gateway = getattr(self.bot, 'surface_gateway', None)
+        gateway = gateway_for(self.bot)
         history_task = asyncio.create_task(
-            gateway.normalized_history(channel, bot_config.conversation.max_history) if gateway else
-            fetch_history_with_reactions(channel, bot_config.conversation.max_history)
+            gateway.normalized_history(channel, bot_config.conversation.max_history)
         )
         memory_task = asyncio.create_task(
             self.memory_index.search_async(search_key, k=self.config.memory_k, user_id=None)
@@ -1142,7 +1054,7 @@ class SpikeProcessor:
 
         # Log full model context before API call
         temperature = self.bot.amygdala_response / 100
-        self.logger.info(f"spike.api_call location={location} score={score:.3f} tension={tension_desc} temp={temperature:.2f}")
+        self.logger.info(f"dmn.spike.api_call location={location} score={score:.3f} tension={tension_desc} temp={temperature:.2f}")
         self.logger.log({
             'event': 'spike_api_call',
             'timestamp': now.isoformat(),
@@ -1163,7 +1075,7 @@ class SpikeProcessor:
         })
         try:
             # Show typing indicator during API call
-            async with channel.typing():
+            async with gateway_for(self.bot).thinking(channel):
                 response = await self.bot.call_api(
                     user_content=rendered_user_content,
                     system_prompt=system_prompt,
@@ -1172,8 +1084,8 @@ class SpikeProcessor:
             response, thinking_traces = separate_thinking_traces(response)
             await store_thinking_traces(
                 self.memory_index,
-                str(getattr(self.bot, "agent_id", None) or self.bot.user.id),
-                (getattr(self.bot, "agent_name", None) or self.bot.user.name),
+                str(self.bot.agent_id),
+                self.bot.agent_name,
                 thinking_traces,
             )
             response = clean_response(response)
@@ -1186,7 +1098,7 @@ class SpikeProcessor:
                 or response.strip().upper().startswith(PROMPTS.silence_prefix)
             )
             if chose_silence:
-                self.logger.info("spike.silence chosen")
+                self.logger.info("dmn.spike.silence chosen")
                 self.logger.log({
                     'event': 'spike_silence',
                     'timestamp': now.isoformat(),
@@ -1200,27 +1112,27 @@ class SpikeProcessor:
                     location=location, timestamp=timestamp_label,
                     orphan=event.orphaned_memory[:200],
                 )
-                await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), memory_text)
-                asyncio.create_task(self._reflect_on_spike(
+                await self.memory_index.add_memory_async(str(self.bot.agent_id), memory_text)
+                coordinator_for(self.bot).track_task(asyncio.create_task(self._reflect_on_spike(
                     memory_text=memory_text,
                     location=location,
                     conversation_context=simple_ctx
-                ))
+                )))
                 return None
-            formatted = response if getattr(self.bot, "surface_gateway", None) else format_discord_mentions(response, getattr(channel, 'guild', None), self.bot.mentions_enabled, self.bot)
+            formatted = response
             await self._send_chunked(channel, formatted)
             self.log_engagement(channel.id)
             memory_text = PROMPTS.outreach_memory.format(
                 location=location, timestamp=timestamp_label,
                 orphan=event.orphaned_memory[:200], response=response,
             )
-            await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), memory_text)
+            await self.memory_index.add_memory_async(str(self.bot.agent_id), memory_text)
             # Fire reflection as background task (mirrors generate_and_save_thought in process_message)
-            asyncio.create_task(self._reflect_on_spike(
+            coordinator_for(self.bot).track_task(asyncio.create_task(self._reflect_on_spike(
                 memory_text=memory_text,
                 location=location,
                 conversation_context=simple_ctx
-            ))
+            )))
             self.logger.log({
                 'event': 'spike_fired',
                 'timestamp': now.isoformat(),
@@ -1233,13 +1145,13 @@ class SpikeProcessor:
             })
             return response
         except Exception as e:
-            self.logger.error(f"spike.process.err msg={e}")
+            self.logger.error(f"dmn.spike.process.err msg={e}")
             return None
 
     def _build_prompt_state(
         self,
         *,
-        channel: discord.abc.Messageable,
+        channel: SurfaceRef,
         tension_desc: str,
         orphan_memory: str,
         memory_context: str,
@@ -1257,6 +1169,7 @@ class SpikeProcessor:
             conversation_context=conversation_context,
         )
 
+    @background_work('bot')
     async def _reflect_on_spike(self, memory_text: str, location: str, conversation_context: str):
         """Generate and save a reflection on spike outreach, mirroring generate_and_save_thought."""
         try:
@@ -1276,7 +1189,7 @@ class SpikeProcessor:
             )
 
             rendered_user_content = self.bot.prompt_formats['generate_thought'].format(
-                user_name=(getattr(self.bot, "agent_name", None) or self.bot.user.name),
+                user_name=self.bot.agent_name,
                 memory_text=temporal_memory_text,
                 timestamp=temporal_timestamp,
                 conversation_context=conversation_context if conversation_context else ""
@@ -1286,7 +1199,7 @@ class SpikeProcessor:
                 '{amygdala_response}', str(self.bot.amygdala_response)
             ).replace('{themes}', themes)
 
-            self.logger.info(f"spike.reflect location={location}")
+            self.logger.info(f"dmn.spike.reflect location={location}")
             self.logger.log({
                 'event': 'spike_reflect_call',
                 'timestamp': current_time.isoformat(),
@@ -1304,17 +1217,17 @@ class SpikeProcessor:
             thought_response, thinking_traces = separate_thinking_traces(thought_response)
             await store_thinking_traces(
                 self.memory_index,
-                str(getattr(self.bot, "agent_id", None) or self.bot.user.id),
-                (getattr(self.bot, "agent_name", None) or self.bot.user.name),
+                str(self.bot.agent_id),
+                self.bot.agent_name,
                 thinking_traces,
             )
             thought_response = clean_response(thought_response)
             reflection = PROMPTS.reflection_memory.format(
                 location=location, timestamp=storage_timestamp, thought=thought_response,
             )
-            await self.memory_index.add_memory_async(str(getattr(self.bot, "agent_id", None) or self.bot.user.id), reflection)
+            await self.memory_index.add_memory_async(str(self.bot.agent_id), reflection)
 
-            self.logger.info(f"spike.reflect.ok location={location} len={len(thought_response)}")
+            self.logger.info(f"dmn.spike.reflect.ok location={location} len={len(thought_response)}")
             self.logger.log({
                 'event': 'spike_reflection_saved',
                 'timestamp': datetime.now().isoformat(),
@@ -1322,22 +1235,10 @@ class SpikeProcessor:
                 'reflection': thought_response,
             })
         except Exception as e:
-            self.logger.error(f"spike.reflect.err msg={e}")
+            self.logger.error(f"dmn.spike.reflect.err msg={e}")
 
-    async def _send_chunked(self, channel, text: str, max_len: int = 1800):
-        gateway = getattr(self.bot, "surface_gateway", None)
-        if gateway:
-            await gateway.send(channel, text)
-            return
-        while text:
-            chunk = text[:max_len]
-            if len(text) > max_len:
-                split = chunk.rfind('\n')
-                if split > max_len // 2:
-                    chunk = text[:split]
-            await channel.send(chunk.strip())
-            text = text[len(chunk):].strip()
-            await asyncio.sleep(0.1)
+    async def _send_chunked(self, channel: SurfaceRef, text: str, max_len: int = 1800):
+        return await gateway_for(self.bot).send(channel, text)
 
 
 async def handle_orphaned_memory(
@@ -1348,7 +1249,7 @@ async def handle_orphaned_memory(
     source_memory_id: int | None = None,
 ) -> SpikeActionOutcome | None:
     if not spike_processor.enabled:
-        spike_processor.logger.info("spike.disabled skipping orphan handling")
+        spike_processor.logger.info("dmn.spike.disabled skipping orphan handling")
         return None
     return await spike_processor.process_orphan(
         orphaned_memory,

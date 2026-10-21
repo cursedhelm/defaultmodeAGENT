@@ -1,10 +1,10 @@
 from typing import List, Tuple, Optional, Dict
 from collections import OrderedDict
 import numpy as np
-from logger import logging
+from logger.logger import logging
 from api_client import get_embeddings
 from bot_config import HippocampusConfig, EmbeddingConfig
-from embedding_service import EmbeddingService, resolve_profile, coverage
+from embedder.embedding_service import EmbeddingService, resolve_profile, coverage
 
 
 class Hippocampus:

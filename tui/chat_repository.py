@@ -56,6 +56,9 @@ class ChatRepository:
                 CREATE TABLE IF NOT EXISTS command_results (
                     id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), actor_id TEXT,
                     agent_id TEXT, command TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS message_origins (
+                    message_id TEXT PRIMARY KEY REFERENCES messages(id),
+                    source_platform TEXT NOT NULL, source_message_id TEXT NOT NULL);
             ''')
             db.execute("UPDATE deliveries SET status='interrupted',ended_at=? WHERE status IN ('queued','running')", (now(),))
             db.commit()
@@ -146,11 +149,11 @@ class ChatRepository:
         self.execute("DELETE FROM memberships WHERE room_id=? AND participant_id=?", (room_id, participant_id))
 
     def message(self, message_id):
-        rows = self.query("SELECT * FROM messages WHERE id=?", (message_id,))
+        rows = self.query("SELECT m.*,o.source_platform,o.source_message_id FROM messages m LEFT JOIN message_origins o ON o.message_id=m.id WHERE m.id=?", (message_id,))
         return rows[0] if rows else None
 
     def append(self, room_id, author_id, content, *, kind="utterance", mentions=(), reply_id=None,
-               root_id=None, depth=0, attachment_ids=()):
+               root_id=None, depth=0, attachment_ids=(), source_platform=None, source_message_id=None):
         author = self.participant(author_id) if author_id else None
         if author_id and author_id not in {p["id"] for p in self.members(room_id)}:
             raise PermissionError("author is not a room member")
@@ -165,6 +168,8 @@ class ChatRepository:
                 content, kind, now(), reply_id, root_id or message_id, depth))
             db.executemany("INSERT INTO mentions VALUES(?,?)", [(message_id, p) for p in set(mentions)])
             db.executemany("INSERT INTO message_attachments VALUES(?,?)", [(message_id, a) for a in attachment_ids])
+            if source_platform and source_message_id:
+                db.execute('INSERT INTO message_origins VALUES(?,?,?)', (message_id,source_platform,source_message_id))
             db.commit()
         return self.message(message_id)
 
@@ -187,13 +192,20 @@ class ChatRepository:
             data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError("attachment exceeds the configured size limit")
+        return self.add_attachment_bytes(source.name, data, max_bytes,
+            mimetypes.guess_type(source.name)[0] or '', source_url)
+
+    def add_attachment_bytes(self, filename, data, max_bytes, content_type='', source_url=None):
+        if len(data) > max_bytes:
+            raise ValueError('attachment exceeds the configured size limit')
+        filename = Path(filename).name
         attachment_id = str(uuid.uuid4())
         local_name = hashlib.sha256(data).hexdigest()
         root = self.path.parent / "attachments"
         root.mkdir(exist_ok=True)
         (root / local_name).write_bytes(data)
         self.execute("INSERT INTO attachments VALUES(?,?,?,?,?,?)", (
-            attachment_id, source.name, mimetypes.guess_type(source.name)[0] or "",
+            attachment_id, filename, content_type or mimetypes.guess_type(filename)[0] or "",
             len(data), local_name, source_url))
         return attachment_id
 

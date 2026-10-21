@@ -31,10 +31,19 @@ class PersistableModel(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
+class RequestTimeoutConfig(PersistableModel):
+    """Transport limits; a null read timeout lets slow inference finish."""
+    read_seconds: float | None = Field(default=None, gt=0)
+    connect_seconds: float = Field(default=10, gt=0)
+    write_seconds: float = Field(default=60, gt=0)
+    pool_seconds: float = Field(default=60, gt=0)
+
+
 class ProviderConfig(PersistableModel):
     model_name: str
     api_key: str | None = Field(default=None, exclude=True, repr=False)
     api_base: str | None = None
+    timeouts: RequestTimeoutConfig = Field(default_factory=RequestTimeoutConfig)
 
 
 class SamplingConfig(PersistableModel):
@@ -84,6 +93,7 @@ class APIState(PersistableModel):
     api_base: str | None = None
     api_key: str | None = Field(default=None, exclude=True, repr=False)
     model_name: str | None = None
+    timeouts: RequestTimeoutConfig = Field(default_factory=RequestTimeoutConfig)
     bot_id: str = "default"
     log_db_path: str = ""
     sampling: SamplingConfig = Field(default_factory=SamplingConfig)

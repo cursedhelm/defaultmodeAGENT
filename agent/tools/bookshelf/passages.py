@@ -1,1 +1,1 @@
-from embedding_passages import PASSAGE_VERSION, split_passages
+from embedder.embedding_passages import PASSAGE_VERSION, split_passages

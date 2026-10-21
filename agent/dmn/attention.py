@@ -5,9 +5,9 @@ import threading
 from fuzzywuzzy import fuzz
 from pydantic import BaseModel, Field
 from bot_config import config
-from theme_cache import themes as _themes, snapshot as _snapshot
-from theme_cache import invalidate as _invalidate, invalidate_all, info as _info, paths_for
-from theme_extraction import extract_scopes, tokens
+from themer.theme_cache import themes as _themes, snapshot as _snapshot
+from themer.theme_cache import invalidate as _invalidate, invalidate_all, info as _info, paths_for
+from themer.theme_extraction import extract_scopes, tokens
 
 
 

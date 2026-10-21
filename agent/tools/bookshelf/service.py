@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
-from embedding_service import EmbeddingService, resolve_profile
+from embedder.embedding_service import EmbeddingService, resolve_profile
 
 from .converter import (
     EPUB_CONVERSION_VERSION,

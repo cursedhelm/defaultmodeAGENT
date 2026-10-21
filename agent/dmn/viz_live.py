@@ -65,7 +65,7 @@ def validate_live_payload(payload: Any) -> dict:
 
 
 def endpoint_path(cache_root: os.PathLike[str] | str, bot_name: str) -> Path:
-    return Path(cache_root) / bot_name / "viz_live.json"
+    return Path(cache_root) / bot_name / "dmn.viz_live.json"
 
 
 def discover_live_bot_names(cache_root: os.PathLike[str] | str) -> list[str]:
@@ -78,7 +78,7 @@ def discover_live_bot_names(cache_root: os.PathLike[str] | str) -> list[str]:
     except OSError:
         return []
     for child in children:
-        if child.is_dir() and (child / "viz_live.json").exists():
+        if child.is_dir() and (child / "dmn.viz_live.json").exists():
             names.append(child.name)
     return sorted(names)
 

@@ -12,6 +12,8 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional, Tuple
+from datetime import datetime
+from interactions import Capabilities, DeliveryReceipt, Identity, Output, Reaction, UnsupportedCapability
 
 
 @dataclass
@@ -46,6 +48,14 @@ class NormalizedMessage:
     mentioned_ids: list[str] = field(default_factory=list)
     platform: str = ""
     turn_id: str | None = None
+    workspace_id: str | None = None
+    created_at: datetime | None = None
+    actor: Identity | None = None
+    targets: list[Identity] = field(default_factory=list)
+    root_id: str | None = None
+    source_platform: str | None = None
+    source_message_id: str | None = None
+    kind: str = 'utterance'
 
 
 @dataclass
@@ -55,15 +65,36 @@ class HistoryMessage:
     content: str
     author_name: str
     created_at: Any
+    author_id: str = ""
+    reactions: tuple[Reaction, ...] = ()
+    mentions: tuple[Identity, ...] = ()
 
 
 class PlatformAdapter(ABC):
-    """
-    Contract between the platform-agnostic agent core and a specific chat platform.
+    """Contract between shared agent processing and platform I/O."""
 
-    Implement all abstract methods for each new platform.  The Discord
-    implementation lives in adapters/discord_adapter.py.
-    """
+    capabilities = Capabilities()
+
+    async def normalize(self, message: Any, **kwargs) -> NormalizedMessage:
+        if isinstance(message, NormalizedMessage):
+            return message
+        raise UnsupportedCapability('This adapter requires a normalized message')
+
+    async def deliver(self, output: Output) -> DeliveryReceipt:
+        """Typed delivery; legacy adapters explicitly support public text only."""
+        if output.visibility != 'public' or output.artifacts:
+            raise UnsupportedCapability('Private/artifact delivery is unavailable on this adapter')
+        if output.kind == 'utterance':
+            await self.send_response(output.channel_id, output.text)
+        else:
+            await self.send(output.channel_id, output.text)
+        return DeliveryReceipt(output.channel_id, idempotency_key=output.idempotency_key)
+
+    async def edit_delivery(self, receipt: DeliveryReceipt, text: str) -> DeliveryReceipt:
+        raise UnsupportedCapability('Message editing is unavailable on this adapter')
+
+    async def delete_delivery(self, receipt: DeliveryReceipt) -> None:
+        raise UnsupportedCapability('Message deletion is unavailable on this adapter')
 
     # ------------------------------------------------------------------ #
     # Outbound                                                             #

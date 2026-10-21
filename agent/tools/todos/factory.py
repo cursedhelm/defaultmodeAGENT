@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
-from embedding_service import resolve_profile
+from embedder.embedding_service import resolve_profile
 
 from .embeddings import TodoEmbeddings
 from .repository import TodoRepository

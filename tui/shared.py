@@ -37,12 +37,12 @@ class PathConfig(BaseModel):
     @property
     def cache_dir(self) -> Path: return self.root / "cache"
     @property
-    def discord_bot(self) -> Path: return self.root / "agent" / "discord_bot.py"
+    def discord_bot(self) -> Path: return self.root / "agent" / "discord" / "discord_bot.py"
 
     def bot_prompts(self, name: str) -> Path: return self.prompts_dir / name
     def bot_memory(self, name: str) -> Path: return self.cache_dir / name / "memory_index" / "memory_cache.pkl"
     def bot_log(self, name: str) -> Path:
-        from log_store import database_path
+        from logger.log_store import database_path
         path = database_path(name)
         return path if path.is_absolute() else self.root / path
     def bot_system_prompts(self, name: str) -> Path: return self.bot_prompts(name) / "system_prompts.yaml"
@@ -107,7 +107,7 @@ class LiveBotContext:
 
     def snapshot_payload(self) -> dict:
         """Return the common versioned live hook without mutating the index."""
-        from viz_live import make_live_payload
+        from dmn.viz_live import make_live_payload
 
         with self._snapshot_lock:
             memory_index = self.memory_index
@@ -333,14 +333,42 @@ def list_ollama_models() -> list[str]:
     return []
 
 
+_llama_model_cache = {}
+_llama_model_cache_lock = threading.Lock()
+
+
 def list_llama_server_models() -> list[str]:
-    try:
-        import urllib.request, json
-        base = config.providers.llama_server.api_base.rstrip("/")
-        models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-        with urllib.request.urlopen(models_url, timeout=5) as r:
-            return [m["id"] for m in json.loads(r.read().decode()).get("data", [])]
-    except Exception:
+    """Share one successful catalogue lookup across the TUI's selectors."""
+    import time
+    import urllib.error
+    import urllib.request
+
+    settings = config.providers.llama_server
+    base = settings.api_base.rstrip('/').removesuffix('/v1')
+    headers = {}
+    if key := os.getenv('LLAMA_SERVER_API_KEY'):
+        headers['Authorization'] = f'Bearer {key}'
+    cache_key = (base, hashlib.sha256((key or '').encode()).digest())
+    # Also coalesce simultaneous requests from Launch, DMN, Reader and Chat.
+    with _llama_model_cache_lock:
+        cached = _llama_model_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < settings.model_list_cache_seconds:
+            return list(cached[1])
+        for endpoint in ('/v1/models', '/models'):
+            try:
+                request = urllib.request.Request(base + endpoint, headers=headers)
+                with urllib.request.urlopen(request, timeout=settings.model_list_timeout_seconds) as response:
+                    entries = json.loads(response.read().decode()).get('data', [])
+                models = []
+                for entry in entries:
+                    model = entry.get('id') if isinstance(entry, dict) else None
+                    if isinstance(model, str) and model and model not in models:
+                        models.append(model)
+                if models:
+                    _llama_model_cache[cache_key] = (time.monotonic(), tuple(models))
+                    return models
+            except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
+                continue
         return []
 
 
