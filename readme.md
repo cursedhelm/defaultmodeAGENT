@@ -106,9 +106,11 @@ The **Logs** tab queries each agent's durable activity record. Live process outp
 
 Use `1`–`7` to switch tabs and `q` to quit. In **Viz**, use the arrow keys or `w a s d` to move, `+` / `-` to zoom, and `enter` to inspect a memory.
 
+For line-oriented chat from any folder, install the Windows launcher once with `.venv\Scripts\python.exe install_cli.py`, then run `dmn loop`. Use `/use PROVIDER MODEL`, `/config save`, `/attach PATH` and the existing agent slash commands. The CLI shares the framework's tools, memory, inference queue and DMN hyperparameter policy. See [terminal chat](docs/run_cli.md) for setup, sessions, media and scripting.
+
 ## Get started
 
-You need Python 3.10+ and a supported model provider or local model service. Add a Discord bot token when you want the agent to participate on Discord.
+You need Python 3.12+ and a supported model provider or local model service. Add a Discord bot token when you want the agent to participate on Discord.
 
 ```bash
 git clone https://github.com/everyoneisgross/defaultmodeAGENT
@@ -117,6 +119,8 @@ python setup.py
 ```
 
 Setup prepares the environment and guides you through provider credentials. Activate the created virtual environment, then run `python run_tui.py`. In **Prompts**, create or select an agent and shape its voice. Use **Chat** to try a foreground conversation, or configure its Discord token and start it from **Launch** for channel participation and background activity.
+
+To refresh an existing virtual environment, run `python setup.py --install`. Conda users can run `conda env create -f environment.yml` (or `conda env update -f environment.yml` for an existing environment); both installation paths use `requirements.txt`. JavaScript rendering for web scraping also needs `python -m playwright install chromium` in the chosen environment.
 
 Keep credentials in `.env`. All non-secret defaults live in the Pydantic models in `agent/bot_config.py`, with per-agent changes in TUI **Config** or `cache/<agent>/config_overrides.json`. See [configuration](docs/configuration.md) for provider, sampling, reasoning and repository settings.
 

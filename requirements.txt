@@ -1,44 +1,56 @@
-aiohttp==3.14.1
-anthropic==0.111.0
+# Python 3.12+; stable releases checked against PyPI on 2026-10-24.
+aiohttp==3.14.5
+anthropic==2.3.0
 colorama==0.4.6
 discord.py==2.7.1
-fastapi==0.137.2
+fastapi==0.162.0
 fuzzywuzzy==0.18.0
-python-Levenshtein==0.27.3
-numpy==2.4.6
-ollama==0.6.2
-openai==2.43.0
-opencv-python==4.13.0.92
-Pillow==12.2.0
-pydantic==2.13.4
-PyGithub==2.9.1
+python-Levenshtein==0.27.5
+numpy==2.5.4
+ollama==0.6.3
+openai==3.37.0
+opencv-python==5.0.0.93
+Pillow==13.0.0
+pydantic==2.14.1
+PyGithub==2.10.0
 pytest==9.1.1
-python-dotenv==1.2.2
+python-dotenv==1.2.4
 PyYAML==6.0.3
-tiktoken==0.13.0
-uvicorn==0.49.0
-click==8.4.1
+tiktoken==0.14.0
+uvicorn==0.54.0
+click==8.5.0
 beautifulsoup4==4.15.0
-yt-dlp==2026.6.9
-google-genai==2.9.0
-firecrawl-anydoc==0.1.7
-PyMuPDF>=1.24.0,<2.0.0
+yt-dlp==2026.10.21
+google-genai==2.33.0
+firecrawl-anydoc==0.2.4
+PyMuPDF==2.0
+httpx==0.28.1
+httpx2==2.16.0
 
 # Security-sensitive direct dependencies are explicitly pinned to the
-# versions verified in the project virtual environment on 2026-06-20.
-urllib3==2.7.0
-starlette==1.3.1
+# versions verified in the project virtual environment on 2026-10-24.
+urllib3==2.8.0
+starlette==1.9.0
 PyNaCl==1.6.2
-pyasn1==0.6.3
-cryptography==49.0.0
-PyJWT==2.13.0
+pyasn1==0.6.4
+cryptography==50.0.2
+PyJWT==2.15.1
 requests==2.34.2
 
 # TUI launcher
-textual==8.2.7
+textual==8.2.8
 rich==15.0.0
 
-# optional for ./utils/visualise_pickles.py and TUI viz tab
+# Interactive CLI (async input, multiline editing and completion)
+prompt_toolkit==3.0.53
+
+# Visualization dependencies (TUI viz tab and ./utils/visualise_pickles.py)
 umap-learn==0.5.12
-scikit-learn==1.9.0
-scipy==1.18.0
+scikit-learn==1.9.1
+scipy==1.18.1
+matplotlib==3.11.2
+pandas==3.1.0
+
+# JS rendering in webSCRAPE; install Chromium separately when needed:
+# python -m playwright install chromium
+playwright==1.64.1

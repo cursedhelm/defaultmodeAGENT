@@ -913,10 +913,12 @@ def _openai_extra_body(provider: str, sampling: SamplingConfig, options: Provide
 
 
 def _http_timeout(config: ProviderConfig):
-    import httpx
+    import httpx2
     limits = config.timeouts
-    return httpx.Timeout(read=limits.read_seconds, connect=limits.connect_seconds,
-                         write=limits.write_seconds, pool=limits.pool_seconds)
+    return httpx2.Timeout(
+        read=limits.read_seconds, connect=limits.connect_seconds,
+        write=limits.write_seconds, pool=limits.pool_seconds,
+    )
 
 
 @asynccontextmanager

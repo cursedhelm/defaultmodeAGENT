@@ -271,7 +271,7 @@ def _convert_epub(source: Path, output_dir: Path, book_id: str) -> ConvertedBook
 
 def _convert_pdf(source: Path, output_dir: Path, book_id: str) -> ConvertedBook:
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         fitz = None
     if fitz is None:

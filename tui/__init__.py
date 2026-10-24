@@ -1,11 +1,15 @@
 """TUI package for the DefaultMODE Agent Manager."""
 
-from tui.launch_page import LaunchPage
-from tui.logs_page import LogsPage
-from tui.prompts_page import PromptsPage
-from tui.memory_page import MemoryPage
-from tui.viz_page import VizPage
-from tui.config_page import ConfigPage
-from tui.chat_page import ChatPage
-
 __all__ = ["LaunchPage", "LogsPage", "PromptsPage", "MemoryPage", "VizPage", "ConfigPage", "ChatPage"]
+
+
+def __getattr__(name):
+    """Utility/host consumers do not need to initialize every Textual page."""
+    if name not in __all__:
+        raise AttributeError(name)
+    from importlib import import_module
+    import re
+    module = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
+    value = getattr(import_module(f'tui.{module}'), name)
+    globals()[name] = value
+    return value

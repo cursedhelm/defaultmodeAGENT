@@ -148,3 +148,6 @@ tests/test_tui_embeddings.py
 !tests/test_work_scheduling.py
 !tests/test_log_store.py
 !tests/test_tui_full_logs.py
+
+# docslop
+docs/docslop/

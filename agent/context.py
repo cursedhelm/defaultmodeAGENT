@@ -144,13 +144,25 @@ async def get_or_create_hippocampus(bot):
     return bot._hippocampus
 
 
+def _observe_recalled_memories(bot, memories):
+    """Optional synchronous presentation hook; preserve the selected values and policy."""
+    try:
+        observer = getattr(bot, 'on_memories_recalled', None)
+        if observer is not None:
+            observer(tuple(memories))
+    except Exception:
+        # A disconnected display must not change recall or turn a reply into an error.
+        pass
+    return memories
+
+
 async def rerank_if_enabled(bot, candidate_memories, search_query, logger=None):
     """Shared reranking logic — wraps hippocampus reranking with threshold math.
 
     Returns the (possibly reranked) memory list.
     """
     if not candidate_memories:
-        return []
+        return _observe_recalled_memories(bot, [])
 
     if config.persona.use_hippocampus_reranking:
         hippocampus = await get_or_create_hippocampus(bot)
@@ -175,8 +187,8 @@ async def rerank_if_enabled(bot, candidate_memories, search_query, logger=None):
         )
         if logger:
             logger.info(f"Found {len(relevant)} memories above threshold {threshold:.3f}")
-        return relevant
+        return _observe_recalled_memories(bot, relevant)
     else:
         if logger and candidate_memories:
             logger.info(f"Using memories without reranking: {len(candidate_memories)} memories")
-        return candidate_memories
+        return _observe_recalled_memories(bot, candidate_memories)

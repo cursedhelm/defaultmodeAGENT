@@ -459,6 +459,59 @@ class VizConfig(BaseModel):
     projection_cache_max_mb: int = Field(default=64, ge=1, le=4096)
 
 
+class WebConfig(BaseModel):
+    """Local operator interface; agent execution remains governed by existing settings."""
+    host: Literal['127.0.0.1', 'localhost', '::1'] = '127.0.0.1'
+    port: int = Field(default=8765, ge=1024, le=65535)
+    default_theme: Literal['pink', 'dark', 'mono'] = 'pink'
+    page_size: int = Field(default=30, ge=1, le=200)
+    max_page_size: int = Field(default=200, ge=1, le=1000)
+    event_buffer: int = Field(default=256, ge=16, le=4096)
+    event_keepalive_seconds: float = Field(default=15, ge=1, le=60)
+    operation_history: int = Field(default=256, ge=16, le=4096)
+    process_log_lines: int = Field(default=500, ge=10, le=10000)
+    viz_max_points: int = Field(default=15000, ge=100, le=100000)
+
+
+class CLIConfig(BaseModel):
+    """Terminal presentation and connection defaults; cognition retains its own controls."""
+    provider: str | None = Field(default=None, description="Saved CLI generation provider; null opens a disconnected prompt")
+    model: str | None = None
+    actor_id: str = Field(default='tui:user:local', min_length=1, max_length=140)
+    actor_name: str = Field(default='operator', min_length=1, max_length=128)
+    session_directory: str = Field(default='cli_environment', description="Session directory relative to the existing cache root")
+    resume_last: bool = True
+    theme: Literal['pink', 'dark', 'mono'] = 'pink'
+    history_lines: int = Field(default=100, ge=1, le=2000)
+    progress_interval_seconds: float = Field(default=5, ge=1, le=60)
+    console_log_level: Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'] = 'WARNING'
+    show_progress: bool = True
+    show_recalled_memories: bool = False
+    show_thinking_traces: bool = False
+
+    @field_validator('provider')
+    @classmethod
+    def supported_provider(cls, value):
+        from api_schema import PROVIDERS
+        if value is not None and value not in PROVIDERS:
+            raise ValueError('Unsupported CLI provider')
+        return value
+
+    @field_validator('actor_id', 'session_directory')
+    @classmethod
+    def safe_component(cls, value):
+        if not value or value in {'.', '..'} or any(char in value for char in '\\/\0'):
+            raise ValueError('Use a nonempty identity/directory component without path separators')
+        return value
+
+    @field_validator('session_directory')
+    @classmethod
+    def directory_component(cls, value):
+        if any(char in value for char in ':*?"<>|') or value.endswith(('.', ' ')):
+            raise ValueError('Use a plain directory name for CLI sessions')
+        return value
+
+
 class BotConfig(BaseModel):
     """Main configuration container"""
     commands: CommandConfig = Field(default_factory=CommandConfig)
@@ -481,6 +534,8 @@ class BotConfig(BaseModel):
     reading: ReadingConfig = Field(default_factory=ReadingConfig)
     tui: TUIConfig = Field(default_factory=TUIConfig)
     viz: VizConfig = Field(default_factory=VizConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
+    cli: CLIConfig = Field(default_factory=CLIConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
 
 # Existing Discord processes use the default; local agent tasks use snapshots.

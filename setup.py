@@ -66,18 +66,11 @@ def hdr(msg):   print(f"\n{_c(C.BOLD + C.WHITE, msg)}")
 # ─────────────────────────────────────────────
 def _python_ok() -> bool:
     v = sys.version_info
-    if v < (3, 10):
-        err(f"Python 3.10+ required (found {v.major}.{v.minor})")
+    if v < (3, 12):
+        err(f"Python 3.12+ required (found {v.major}.{v.minor})")
         return False
     ok(f"Python {v.major}.{v.minor}.{v.micro}")
     return True
-
-
-def _venv_pip() -> Path:
-    """Return path to pip inside the venv."""
-    if _WIN:
-        return VENV_DIR / "Scripts" / "pip.exe"
-    return VENV_DIR / "bin" / "pip"
 
 
 def _venv_python() -> Path:
@@ -126,20 +119,24 @@ def install_requirements() -> bool:
         warn("requirements.txt not found — skipping install")
         return True
 
-    pip = _venv_pip()
-    if not pip.exists():
-        err("pip not found in venv — did venv creation succeed?")
+    python = _venv_python()
+    if not python.exists():
+        err("Python not found in venv — did venv creation succeed?")
         return False
 
     info("Upgrading pip …")
-    subprocess.run(
-        [str(pip), "install", "--quiet", "--upgrade", "pip"],
+    result = subprocess.run(
+        [str(python), "-m", "pip", "install", "--quiet", "--upgrade", "pip"],
         check=False
     )
+    if result.returncode != 0:
+        err("Failed to upgrade pip — check output above")
+        return False
 
     info("Installing requirements.txt (this may take a minute) …")
     result = subprocess.run(
-        [str(pip), "install", "--quiet", "-r", str(REQUIREMENTS)],
+        [str(python), "-m", "pip", "install", "--quiet", "--upgrade",
+         "--upgrade-strategy", "eager", "-r", str(REQUIREMENTS)],
         capture_output=False  # let output stream so user can see progress
     )
     if result.returncode != 0:

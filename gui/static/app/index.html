@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-theme="pink">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>defaultMODE</title>
+  <link rel="icon" href="/static/app/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app/style.css">
+  <script type="module" src="/static/app/main.js"></script>
+</head>
+<body>
+  <header id="app-header">
+    <a class="wordmark" href="#launch" aria-label="defaultMODE Launch"><span class="mark">dm</span>defaultMODE</a>
+    <label class="agent-picker">Agent <select id="agent" aria-label="Agent"></select></label>
+    <span id="runtime-state" class="status-pill">offline</span>
+    <div id="theme-picker" role="group" aria-label="Theme">
+      <button data-theme="pink" aria-pressed="true">Pink</button><button data-theme="dark" aria-pressed="false">Dark</button><button data-theme="mono" aria-pressed="false">Mono</button>
+    </div>
+  </header>
+  <div id="app-body">
+    <nav aria-label="Workspaces">
+      <a href="#launch" data-view="launch"><span>01</span>Launch</a>
+      <a href="#logs" data-view="logs"><span>02</span>Logs</a>
+      <a href="#prompts" data-view="prompts"><span>03</span>Prompts</a>
+      <a href="#memory" data-view="memory"><span>04</span>Memory</a>
+      <a href="#viz" data-view="viz"><span>05</span>Viz</a>
+      <a href="#config" data-view="config"><span>06</span>Config</a>
+      <a href="#chat" data-view="chat"><span>07</span>Chat</a>
+    </nav>
+    <main id="workspace" tabindex="-1" aria-live="polite"></main>
+  </div>
+  <footer><span id="notice" role="status">connecting</span><span id="connection">connecting</span></footer>
+</body>
+</html>

@@ -560,20 +560,8 @@ class LaunchPage(Vertical):
         except Exception:
             return
 
-        cmd = [sys.executable, str(PATHS.discord_bot), "--api", instance.api, "--bot-name", instance.bot_name]
-        if instance.model and instance.model != get_default_model(instance.api):
-            cmd.extend(["--model", instance.model])
-        if instance.dmn_model == "chronpression":
-            cmd.append("--use-chronpression")
-        else:
-            if instance.dmn_api:
-                cmd.extend(["--dmn-api", instance.dmn_api])
-            if instance.dmn_model:
-                cmd.extend(["--dmn-model", instance.dmn_model])
-        if instance.reader_api:
-            cmd.extend(["--reader-api", instance.reader_api])
-        if instance.reader_model:
-            cmd.extend(["--reader-model", instance.reader_model])
+        from tui.process_service import launch_command
+        cmd = launch_command(instance)
 
         log.write(f"[bold]$ {' '.join(cmd)}[/bold]\n")
 

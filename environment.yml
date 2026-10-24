@@ -3,36 +3,8 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  - python=3.12.11
+  - python=3.12
   - pip
   - pip:
-    - aiohttp==3.13.3
-    - anthropic==0.45.2
-    - colorama==0.4.6
-    - discord.py==2.4.0
-    - fastapi==0.115.8
-    - fuzzywuzzy==0.18.0
-    - python-Levenshtein
-    - numpy==2.2.2
-    - ollama==0.4.7
-    - openai==1.61.1
-    - opencv-python==4.10.0.84
-    - Pillow==12.1.1
-    - pydantic==2.10.6
-    - PyGithub==2.5.0
-    - pytest==8.3.4
-    - python-dotenv==1.0.1
-    - PyYAML==6.0.2
-    - tiktoken==0.8.0
-    - uvicorn==0.34.0
-    - click==8.1.7
-    - beautifulsoup4==4.12.3
-    - yt-dlp==2026.02.21
-    - google-genai==1.21.1
-    - firecrawl-anydoc==0.1.7
-    - PyMuPDF>=1.24.0,<2.0.0
-    - urllib3==2.6
-    - starlette>=0.47.2
-    - PyNaCl>=1.6.2
-    - pyasn1>=0.6.2
-    - cryptography>=46.0.5
+    # Keep pip and Conda installs on the same dependency versions.
+    - -r requirements.txt

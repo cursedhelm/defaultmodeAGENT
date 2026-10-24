@@ -135,6 +135,16 @@ class ChatPage(Vertical):
         from tui.chat_repository import ChatRepository
         from tui.chat_environment import ChatEnvironment
         from bot_config import config
+        from runtime_lease import RuntimeLease
+        self._environment = None
+        self._environment_lease = None
+        try:
+            self._environment_lease = RuntimeLease(PATHS.cache_dir / 'tui_environment' / 'host.lock')
+        except RuntimeError:
+            self._set_status('Local rooms are hosted by another TUI or web session. Close that host before using Chat here.')
+            for button in self.query(Button):
+                button.disabled = True
+            return
         self._environment = ChatEnvironment(ChatRepository(PATHS.cache_dir / "tui_environment" / "chat.sqlite3"), self._room_event,
             max_chain_turns=config.tui.max_chain_turns, max_depth=config.tui.max_chain_depth,
             max_pending=config.tui.max_pending_turns, turn_timeout=config.tui.turn_timeout_seconds)
@@ -442,7 +452,8 @@ class ChatPage(Vertical):
         try:
             from tui.shared import check_pid_running
             pid_path = PATHS.bot_pid(bot_name)
-            if pid_path.exists() and check_pid_running(int(pid_path.read_text().strip())):
+            from tui.process_service import read_pid
+            if pid_path.exists() and check_pid_running(read_pid(pid_path)['pid']):
                 raise RuntimeError("This agent profile is already running outside Chat; stop it before connecting.")
             from runtime_lease import RuntimeLease
             lease = RuntimeLease(PATHS.cache_dir / bot_name / 'runtime.lock')
@@ -537,11 +548,15 @@ class ChatPage(Vertical):
             self._show_room()
 
     async def shutdown(self):
+        if self._environment is None:
+            return
         for task in tuple(self._initializers):
             task.cancel()
         if self._initializers:
             await asyncio.gather(*tuple(self._initializers), return_exceptions=True)
         await self._environment.close()
+        if self._environment_lease:
+            self._environment_lease.close()
         for profile in self._pending_connections:
             STATE.release_chat_reservation(profile)
         for session in self._environment.sessions.values():
