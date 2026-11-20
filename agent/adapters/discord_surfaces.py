@@ -12,6 +12,8 @@ class DiscordSurfaces:
         self.adapter = getattr(bot, '_adapter', None) or DiscordAdapter(bot)
 
     def surface(self, surface_id):
+        if not str(surface_id).isdigit():  # another host's surface (e.g. tui:room:…) in the shared engagement log
+            return None
         channel = self.bot.get_channel(int(surface_id))
         if channel is None or not isinstance(channel, (discord.TextChannel, discord.DMChannel, discord.Thread)):
             return None

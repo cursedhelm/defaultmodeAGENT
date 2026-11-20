@@ -122,7 +122,11 @@ class AttentionConfig(BaseModel):
     threshold: int = Field(default=60, description="Fuzzy match threshold for attention triggers (0-100)")
     default_top_n: int = Field(default=32, ge=1, description="Maximum readable topics supported by surviving memory associations")
     default_min_occ: int = Field(default=8, ge=2, description="Distinct-memory support target; small corpora use a floor of at least two")
-    refresh_interval_hours: int = Field(default=24, description="Theme snapshot expiry metadata; index changes refresh themes immediately on demand")
+    refresh_interval_hours: int = Field(default=24, description="Theme snapshot expiry metadata; interactions continue using the last completed snapshot")
+    theme_refresh_seconds: float = Field(default=300, gt=0, description="Minimum interval between background theme refreshes; memory changes accumulate between refreshes")
+    theme_checkpoint_seconds: float = Field(default=1800, gt=0, description="Minimum interval between large evidence checkpoints; small theme results are saved after each refresh")
+    theme_work_batch_size: int = Field(default=128, ge=1, description="Evidence work between cooperative foreground-priority checks")
+    theme_poll_seconds: float = Field(default=0.1, ge=0.01, le=5, description="Foreground-priority and shutdown polling interval for theme maintenance")
     cooldown_minutes: float = Field(default=0.30, description="Minutes between attention trigger activations")
 
     stop_words: Set[str] = Field(default_factory=lambda: {
@@ -162,7 +166,7 @@ class DMNConfig(BaseModel):
     temperature: float = Field(default=0.7, description="Base creative temperature")
     temperature_max: float = Field(default=1.8)
     combination_threshold: float = Field(default=0.2, description="Minimum relevance score for memory combinations")
-    decay_rate: float = Field(default=0.1, description="Rate at which used memory weights decrease")
+    decay_rate: float = Field(default=0.1, description="Fraction of the encountered seed/neighbour overlap posting weight removed from neighbours each DMN cycle (the seed itself is not worn)")
     top_k: int = Field(default=24, description="Top k memories to consider for combination")
     density_multiplier: float = Field(default=2.1, description="Multiplier for density-based temperature scaling")
     fuzzy_overlap_threshold: int = Field(default=80, description="Minimum fuzzy overlap threshold for memory combination")
@@ -178,10 +182,6 @@ class DMNConfig(BaseModel):
     use_chronpression: bool = Field(default=False, description="Use chronomic compression instead of LLM for DMN thought distillation")
     chron_compression_max: float = Field(default=0.99, description="Maximum compression ratio for chronomic distillation at full amygdala arousal (0.0-1.0)")
 
-    # Neighbour thinning probability bounds (similarity-graded)
-    thin_p_min: float = Field(default=0.05, description="Min per-term removal probability for distant neighbours")
-    thin_p_max: float = Field(default=0.6, description="Max per-term removal probability for close neighbours (s≈1)")
-
     # Memory presets
     modes: Dict[str, Dict[str, float]] = Field(default_factory=lambda: {
         "forgetful": {
@@ -191,8 +191,6 @@ class DMNConfig(BaseModel):
             "top_k": 24,
             "fuzzy_overlap_threshold": 70,
             "fuzzy_search_threshold": 80,
-            "thin_p_min": 0.1,
-            "thin_p_max": 0.8,
         },
         "homeostatic": {
             "combination_threshold": 0.3,
@@ -201,8 +199,6 @@ class DMNConfig(BaseModel):
             "top_k": 16,
             "fuzzy_overlap_threshold": 80,
             "fuzzy_search_threshold": 90,
-            "thin_p_min": 0.05,
-            "thin_p_max": 0.6,
         },
         "conservative": {
             "combination_threshold": 0.8,
@@ -211,8 +207,6 @@ class DMNConfig(BaseModel):
             "top_k": 8,
             "fuzzy_overlap_threshold": 90,
             "fuzzy_search_threshold": 95,
-            "thin_p_min": 0.02,
-            "thin_p_max": 0.4,
         }
     })
 
@@ -269,6 +263,121 @@ class EmbeddingConfig(BaseModel):
     cache_vectors: int = Field(default=5000, ge=1)
     queue_limit: int = Field(default=32, ge=1)
     queue_timeout: float = Field(default=30, gt=0)
+
+
+class ComputeConfig(BaseModel):
+    """Memory budget and GPU arbitration for local generation and embedding servers."""
+    embedding_on_cpu: bool = Field(default=False, description="Run local embeddings on the CPU so they never contend with generation for VRAM")
+    vram_total_gb: float = Field(default=24.0, gt=0, description="Card capacity (RTX 4090 = 24)")
+    vram_reserve_gb: float = Field(default=2.5, ge=0, description="Held back for the desktop, CUDA context and KV-cache growth")
+    embedding_vram_gb: float = Field(default=1.5, ge=0, description="VRAM given to the embedding model when it runs on GPU")
+    ram_total_gb: float | None = Field(default=None, gt=0, description="System RAM; null autodetects with psutil")
+    ram_reserve_gb: float = Field(default=8.0, ge=0, description="System RAM kept free for the OS and the bot")
+    embedding_ram_gb: float = Field(default=2.0, ge=0, description="RAM the embedding model needs when it runs on CPU")
+    serialize_gpu: bool = Field(default=True, description="Gate local GPU requests behind an asyncio semaphore")
+    gpu_concurrency: int = Field(default=1, ge=1, le=8, description="Concurrent local GPU requests across generation and embedding")
+    slot_timeout_seconds: float | None = Field(default=300, gt=0, description="Max wait for a GPU slot; null waits forever")
+    keep_alive: str = Field(default='-1', description="Ollama keep_alive for warm-up; -1 keeps models resident")
+    num_ctx: int | None = Field(default=None, ge=256, description="Ollama context for warm-up; must equal OLLAMA_CONTEXT_LENGTH or the model reloads")
+    warm_on_start: bool = Field(default=True, description="Load generation and embedding models when the bot starts")
+    check_vram_on_start: bool = Field(default=True, description="Log nvidia-smi free VRAM against this budget at startup")
+
+    @property
+    def generation_vram_gb(self) -> float:
+        """Whatever the card has left after the reserve and, if on GPU, the embedder."""
+        embed = 0.0 if self.embedding_on_cpu else self.embedding_vram_gb
+        return max(self.vram_total_gb - self.vram_reserve_gb - embed, 0.0)
+
+    @property
+    def generation_vram_fraction(self) -> float:
+        """vLLM --gpu-memory-utilization value for the generation server."""
+        return round(self.generation_vram_gb / self.vram_total_gb, 3)
+
+    @property
+    def embedding_vram_fraction(self) -> float:
+        """vLLM --gpu-memory-utilization value for a GPU embedding server."""
+        return round(self.embedding_vram_gb / self.vram_total_gb, 3)
+
+
+class SleepConfig(BaseModel):
+    """Sleep-time training of a DMN model from the agent's own reflections and forgetting.
+
+    A run trains a LoRA on full Hugging Face weights with Unsloth, merges it, and
+    writes a quantized GGUF to `models_dir`. It only starts when no agent is running.
+    """
+    base_model: str | None = Field(default=None, description="Hugging Face repository with full (safetensors) weights to train from")
+    base_revision: str | None = Field(default=None, description="Optional pinned commit or branch of base_model")
+    method: Literal['sft', 'dpo'] = Field(default='dpo', description="dpo prefers surviving reflections over frayed ones; sft imitates survivors only")
+    thinned_only: bool = Field(default=False, description="Pair only reflections thinned to zero; by default spike-dissolved ones also count as frayed")
+    training_mode: Literal['novelty', 'bake'] = Field(default='novelty', description="novelty: shallow DPO on surviving vs frayed reflections plus vocabulary noise, retrained from the base each run. bake: also bake every live memory (DPO + reconstruction), continuing one adapter across nights via a ledger of baked memories")
+    exclude_owners: list[str] = Field(default_factory=list, description="Bake mode: memory owners never baked into the weights")
+    bake_max_chars: int = Field(default=6000, ge=500, description="Bake mode: memories up to this length train whole; longer ones are split")
+    bake_chunk_chars: int = Field(default=3000, ge=200, description="Bake mode: target size of the parts of a split memory")
+    bake_sft_weight: float = Field(default=1.0, ge=0, description="Bake mode: weight of the reconstruction (NLL) term on baked memories")
+    bake_shadow_min_overlap: float = Field(default=0.3, ge=0, le=1, description="Bake mode: share of a memory's top terms a shadow memory must share to be used as a negative")
+    bake_min_distinct2: float = Field(default=0.3, ge=0, le=1, description="Bake mode: memories with lower word-bigram variety are treated as repetitive model errors")
+    bake_max_compression: float = Field(default=0.12, ge=0, le=1, description="Bake mode: memories compressing below this zlib ratio are treated as loops")
+    batch_tokens: int = Field(default=0, ge=0, description="Native DPO: pack rows into batches up to this many padded tokens per side (0 = one row per micro-batch)")
+    bake_batch_tokens: int = Field(default=0, ge=0, description="Bake mode: batch_tokens for bake runs; 0 = one row at a time. Padded batching measured slower on Gemma 4 here (findings §38)")
+    bake_learning_rate: float = Field(default=1e-4, gt=0, description="Bake mode: learning rate for bake runs (DPO + reconstruction). The novelty DPO rate (1e-5) moved style but stored no facts (findings §40)")
+    bake_max_rows: int = Field(default=0, ge=0, description="Bake mode: cap rows per run (0 = all new memories); the ledger carries the rest to later nights")
+    noise_ratio: float = Field(default=1.0, ge=0, le=4, description="Native trainer: vocabulary-noise pairs per real pair, for surviving reflections whose seed never frayed; 0 is off. Beat real-only and a dilution control on held-out real pairs across 3 seeds (findings §34)")
+    noise_vocabulary: Literal['live_minus_shadow', 'live'] = Field(default='live', description="Noise words from the live index weighted by postings; 'live' had the lower held-out loss in every seed, 'live_minus_shadow' the larger margins")
+    rerender_prompts: bool = Field(default=True, description="Refill logged seeds and memories into the agent's current DMN YAML templates, so training matches the prompts the model will be served")
+    max_prompt_chars: int = Field(default=12000, ge=1000, description="Training and eval prompts longer than this are left out (about 3,400 tokens)")
+    max_reflection_chars: int = Field(default=6000, ge=200, description="Pairs where either reflection is longer than this are left out (about 1,700 tokens)")
+    max_seq_length: int = Field(default=6144, ge=512, description="Tokens per training example; a third is reserved for the reflection, the rest for the prompt")
+    lora_r: int = Field(default=16, ge=1, le=256)
+    lora_alpha: int = Field(default=32, ge=1, le=512)
+    epochs: int = Field(default=3, ge=1, le=50)
+    sft_learning_rate: float = Field(default=2e-4, gt=0)
+    dpo_learning_rate: float = Field(default=1e-5, gt=0, description="LoRA DPO; 5e-5 memorised LOOP's pairs within ~8 steps (held-out loss rose to 2.8), 1e-5 kept held-out loss below the untrained 0.693")
+    dpo_beta: float = Field(default=0.1, gt=0)
+    batch_size: int = Field(default=1, ge=1)
+    gradient_accumulation_steps: int = Field(default=4, ge=1)
+    max_steps: int = Field(default=0, ge=0, description="Stop after this many optimizer steps; 0 trains every epoch")
+    quantization: Literal['q4_k_m', 'q5_k_m', 'q8_0', 'f16'] = Field(default='q4_k_m', description="GGUF quantization of the merged model")
+    models_dir: str | None = Field(default=None, description="llama.cpp model folder for nightly GGUFs; empty uses cache/AGENT/sleeptime/models")
+    serve_provider: str = Field(default='llama-server', description="Provider the DMN route uses for a promoted model")
+    auto_promote: bool = Field(default=True, description="Point the DMN route at a model that passes eval")
+    keep_last: int = Field(default=5, ge=1, description="Nightly models kept besides the current and previous ones")
+    eval_prompts: int = Field(default=64, ge=4, le=500, description="Recent DMN prompts, unseen in training, scored by the index; 32 left a 0.016 redundancy change inside the noise")
+    eval_max_tokens: int = Field(default=512, ge=32)
+    eval_temperature: float = Field(default=0.7, ge=0, le=2)
+    promote_margin: float = Field(default=0.02, ge=0, le=1, description="Required drop in redundancy (share of reflection terms already in seed and neighbours)")
+    min_free_vram_gb: float = Field(default=12.0, ge=0, description="Free VRAM a run needs before it starts")
+    max_vram_fraction: float = Field(default=0.9, gt=0.1, le=1.0, description="Training may use this share of the card; beyond it the run fails instead of paging into system RAM")
+    backend: Literal['unsloth', 'native'] = Field(default='native', description="Training worker: the in-repo trainer in .venv-train (parity with Unsloth shown 18 Nov 2026), or Unsloth Studio's stack; download and export stay on Unsloth until the native export lands")
+    trainer_python: str | None = Field(default=None, description="Interpreter for the native trainer; empty autodetects .venv-train")
+    llama_cpp_dir: str | None = Field(default=None, description="llama.cpp checkout with convert_hf_to_gguf.py and a built llama-quantize; empty uses ~/.unsloth/llama.cpp")
+    eval_every_steps: int = Field(default=4, ge=0, description="Native trainer: score held-out pairs every N steps (0 = only at the end)")
+    torch_compile: bool = Field(default=False, description="Let Unsloth torch.compile the training step; Unsloth 2026.11.5's compiled backward fails with a CUDA misaligned-address error on Gemma 4 here")
+    schedule: str | None = Field(default=None, description="Optional nightly start time HH:MM; empty means manual runs only")
+    window_minutes: int = Field(default=240, ge=0, description="How long a scheduled run keeps waiting for agents to stop")
+    recheck_minutes: int = Field(default=10, ge=1)
+    studio_python: str | None = Field(default=None, description="Unsloth Studio's Python; empty autodetects ~/.unsloth/studio")
+    llama_server: str | None = Field(default=None, description="llama-server used for eval; empty autodetects Unsloth's llama.cpp build")
+
+    @field_validator('schedule')
+    @classmethod
+    def clock_time(cls, value):
+        if value in (None, ''):
+            return None
+        import re
+        if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', value):
+            raise ValueError('Use a 24-hour HH:MM time')
+        return value
+
+    @field_validator('base_model')
+    @classmethod
+    def repository_id(cls, value):
+        if value in (None, ''):
+            return None
+        import re
+        if not re.fullmatch(r'[A-Za-z0-9][\w.-]*/[\w.-]+', value):
+            raise ValueError('Use a Hugging Face repository id such as owner/model')
+        return value
+
 
 class HippocampusConfig(BaseModel):
     """Pydantic model for Hippocampus configuration - provides vector embeddings for downstream search."""
@@ -483,7 +592,11 @@ class CLIConfig(BaseModel):
     resume_last: bool = True
     theme: Literal['pink', 'dark', 'mono'] = 'pink'
     history_lines: int = Field(default=100, ge=1, le=2000)
-    progress_interval_seconds: float = Field(default=5, ge=1, le=60)
+    progress_interval_seconds: float = Field(default=0.25, ge=0.05, le=60, description="Status-bar refresh cadence; does not limit inference")
+    status_delay_seconds: float = Field(default=0.2, ge=0, le=5)
+    status_minimum_seconds: float = Field(default=0.6, ge=0, le=5)
+    status_completion_seconds: float = Field(default=2, ge=0, le=10)
+    show_background_activity: bool = False
     console_log_level: Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'] = 'WARNING'
     show_progress: bool = True
     show_recalled_memories: bool = False
@@ -537,6 +650,8 @@ class BotConfig(BaseModel):
     web: WebConfig = Field(default_factory=WebConfig)
     cli: CLIConfig = Field(default_factory=CLIConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    compute: ComputeConfig = Field(default_factory=ComputeConfig)
+    sleep: SleepConfig = Field(default_factory=SleepConfig)
 
 # Existing Discord processes use the default; local agent tasks use snapshots.
 from contextvars import ContextVar

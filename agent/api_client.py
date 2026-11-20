@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from compute_guard import budget_report, gpu_slot, ollama_embed, warm_ollama
+from interaction_progress import activity
+
 from api_schema import (
     PROVIDERS,
     APIState,
@@ -653,7 +656,9 @@ def build_chat_messages(
 async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
     for attempt in range(max_retries):
         try:
-            return await func(*a, **kw)
+            with activity('thinking' if attempt == 0 else 'retrying',
+                    current=attempt + 1 if attempt else None, total=max_retries if attempt else None):
+                return await func(*a, **kw)
         except Exception as e:
             status = getattr(e, "status_code", None)
             retryable = status == 429 or (status and 500 <= status < 600)
@@ -662,7 +667,8 @@ async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
                 logging.warning(
                     "HTTP %s from provider, retry %d/%d in %.1fs", status, attempt + 1, max_retries, delay
                 )
-                await asyncio.sleep(delay)
+                with activity('retrying', current=attempt + 2, total=max_retries):
+                    await asyncio.sleep(delay)
                 continue
             raise
 
@@ -849,9 +855,10 @@ async def _execute_tool_call(call: ToolCall, tool_runtime: dict[str, Any] | None
         if function is None:
             result.is_error, output = True, {"error": "tool_not_found", "name": call.name}
         else:
-            output = function(call.arguments)
-            if inspect.isawaitable(output):
-                output = await output
+            with activity('tool', call.name):
+                output = function(call.arguments)
+                if inspect.isawaitable(output):
+                    output = await output
     except Exception as error:
         result.is_error, output = True, {"error": "tool_exception", "detail": str(error)}
     result.content = json_content(output)
@@ -1022,7 +1029,8 @@ async def _openai_compat_chat(request: ProviderRequest, msgs: list) -> tuple[Pro
     if extra_body:
         kwargs["extra_body"] = extra_body
     async with _client(provider, request.config) as client:
-        r = await retry_api_call(client.chat.completions.create, **kwargs)
+        async with gpu_slot(provider, request.config.api_base):
+            r = await retry_api_call(client.chat.completions.create, **kwargs)
     choice = r.choices[0]
     msg = choice.message
     tool_calls = _extract_openai_tool_calls(msg)
@@ -1527,6 +1535,12 @@ async def get_embeddings(
         if len(vectors) != len(original_items):
             raise RuntimeError("Gemini returned an unexpected embedding vector count")
         return vectors[0] if single else vectors
+    if provider == "ollama" and bot_settings.compute.embedding_on_cpu:
+        async with gpu_slot(provider, embedding_base, embedding=True):
+            vectors = await ollama_embed(embed_model, [text] if single else list(text), embedding_base)
+        if len(vectors) != len(original_items):
+            raise RuntimeError("ollama returned an unexpected embedding vector count")
+        return vectors[0] if single else vectors
     import openai
 
     client = openai.AsyncOpenAI(
@@ -1537,7 +1551,8 @@ async def get_embeddings(
     )
     try:
         try:
-            res = await client.embeddings.create(model=embed_model, input=text)
+            async with gpu_slot(provider, embedding_base, embedding=True):
+                res = await client.embeddings.create(model=embed_model, input=text)
         except openai.APIStatusError as error:
             match = re.search(
                 r"(?:current batch size:\s*|max context size\s*\(|available context size\s*\()(\d+)",
@@ -1559,7 +1574,8 @@ async def get_embeddings(
                 original_items, **preparation, server_limit=runtime_limit
             )
             text = prepared.inputs[0] if single else prepared.inputs
-            res = await client.embeddings.create(model=embed_model, input=text)
+            async with gpu_slot(provider, embedding_base, embedding=True):
+                res = await client.embeddings.create(model=embed_model, input=text)
     finally:
         await client.close()
     ordered = sorted(res.data, key=lambda item: getattr(item, "index", 0))
@@ -1570,6 +1586,37 @@ async def get_embeddings(
 
 
 get_embeddings.lossless_passages = True
+
+
+async def warm_local_models(*, state=None) -> list[str]:
+    """Report the VRAM/RAM budget, then load the local generation and embedding models once."""
+    from bot_config import config as bot_settings
+
+    compute = bot_settings.compute
+    report = await budget_report()
+    for line in report:
+        (logging.warning if line.startswith("WARN") else logging.info)("compute: %s", line)
+    if not compute.warm_on_start:
+        return report
+    active = state if state is not None else api
+    selected = bot_settings.embedding
+    if selected.enabled:
+        embed_provider, embed_model, embed_base = selected.provider, selected.model, selected.api_base
+    else:
+        profile = bot_settings.providers.ollama
+        embed_provider, embed_model = "ollama", profile.embedding_model
+        embed_base = profile.embedding_api_base or profile.api_base
+    generation = (
+        (active.model_name, active.api_base or bot_settings.providers.ollama.api_base)
+        if active.api_type == "ollama" and active.model_name else None
+    )
+    embedding = (embed_model, embed_base) if embed_provider == "ollama" else None
+    try:
+        await warm_ollama(generation, embedding)
+    except Exception as error:  # A missed warm-up costs one slow first call, never the bot.
+        logging.warning("compute: warm-up failed: %s", error)
+        report.append(f"WARN: warm-up failed: {error}")
+    return report
 
 
 # Interactive CLI

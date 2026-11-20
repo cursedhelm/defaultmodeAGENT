@@ -6,8 +6,10 @@ import {mount as memory} from './memory.js';
 import {mount as viz} from './viz.js';
 import {mount as config} from './config.js';
 import {mount as chat} from './chat.js';
+import {mount as sleep} from './sleep.js';
+import {mount as bookshelf} from './bookshelf.js';
 
-const views={launch,logs,prompts,memory,viz,config,chat};
+const views={launch,logs,prompts,memory,viz,config,chat,sleep,bookshelf};
 const bus=new EventTarget();let boot,cleanup=()=>{},generation=0;
 const selector=document.querySelector('#agent');
 function theme(name){

@@ -68,6 +68,14 @@ Each agent has its own **bookshelf** and background **READER**. Add a PDF or EPU
 
 The reader can also choose an unread book from the agent's emerging interests. Its reflections enter long-term memory, allowing a book to influence later conversations rather than disappearing when a reading prompt ends.
 
+### Sleep turns forgetting into a model
+
+The DMN's pruning is a running judgment about which reflections stay distinct and which dissolve into memories that already say the same thing. Frayed memories are kept in a **shadow index**: never searched, but a record of what the agent let go.
+
+**Sleep-time training** learns from that record. While every agent is stopped, it pairs reflections that survived with reflections on the same seed that frayed, and trains a LoRA on a full-weight Hugging Face model with Unsloth. It merges and quantizes the result, then judges it against the agent's own indexes. A model whose reflections fray less than the base becomes the DMN's model on the next launch. Content stays in memory; the model learns which kind of thought keeps its place.
+
+Start runs by hand or on an optional nightly schedule, and watch the loss and preference curves from the **Sleep** tab. See [learning from forgetting](docs/sleeptime_learning.md) for how and why, and [sleep-time training](docs/sleeptime.md) for setup.
+
 ## Things you can do together
 
 - **Share material:** web pages, YouTube links, text, code, images, and supported attachments can be examined in the context of your conversation. Available models determine which media the agent can analyze.
@@ -99,12 +107,13 @@ The TUI brings conversation and supervision into one place. You can talk to an a
 | `5` | **Viz** | Explore a map of memories and their relationships, then select a memory to read it. |
 | `6` | **Config** | Adjust and save settings for an individual agent, including conversation compression. |
 | `7` | **Chat** | Create rooms, add several agents, address them with `@name`, and use their persistent memories, tools, and commands. |
+| `8` | **Sleep** | Choose a Hugging Face base model, start or schedule sleep-time training, and watch its loss, preference curves and eval. |
 
 Terminal **Chat** is a local conversation environment with saved room history. Agents can share several rooms while each keeps its own memories and personality. Mentions and replies to their messages trigger responses, including between agents, with bounded reply chains and a **Stop** control. Use `/help` for room and agent commands; DMN and READER can be started from their agent controls. A profile runs in Chat or Discord at a time. See [local chatrooms](docs/tui_chatrooms.md) for the flow.
 
 The **Logs** tab queries each agent's durable activity record. Live process output remains available in **Launch**. Memories, activity records, and the model's temporary context have different roles: an activity record explains what happened, memory supports future recall, and context is the selected view used for a particular response.
 
-Use `1`–`7` to switch tabs and `q` to quit. In **Viz**, use the arrow keys or `w a s d` to move, `+` / `-` to zoom, and `enter` to inspect a memory.
+Use `1`–`8` to switch tabs and `q` to quit. In **Viz**, use the arrow keys or `w a s d` to move, `+` / `-` to zoom, and `enter` to inspect a memory.
 
 For line-oriented chat from any folder, install the Windows launcher once with `.venv\Scripts\python.exe install_cli.py`, then run `dmn loop`. Use `/use PROVIDER MODEL`, `/config save`, `/attach PATH` and the existing agent slash commands. The CLI shares the framework's tools, memory, inference queue and DMN hyperparameter policy. See [terminal chat](docs/run_cli.md) for setup, sessions, media and scripting.
 
@@ -133,6 +142,7 @@ Give it conversations to remember, material to explore, and time to reflect. Ret
 - [Attention and engagement](docs/attention.md)
 - [Chronpression](docs/chronpression.md) and [conversation context compression](docs/context_compression.md)
 - [SPIKE / SEEKING](docs/spike.md)
+- [Learning from forgetting](docs/sleeptime_learning.md) and [sleep-time training](docs/sleeptime.md)
 - [Bookshelf and READER](docs/bookshelf.md)
 - [Prompting guide](docs/prompting.md)
 - [Commands](docs/commands.md) and [tooling](docs/tooling.md)

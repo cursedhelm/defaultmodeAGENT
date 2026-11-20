@@ -182,19 +182,20 @@ class SpikeProcessor:
                 with open(self.engagement_log_path, 'rb') as f:
                     data = pickle.load(f)
                 self.logger.info(f"dmn.spike.engagement.load path={self.engagement_log_path} entries={len(data)}")
-                print(f"\n[spike] loaded engagement log: {len(data)} entries from {self.engagement_log_path}")
-                for cid, ts in sorted(data.items(), key=lambda x: x[1], reverse=True):
-                    age = datetime.now() - ts
-                    print(f"  channel_id={cid}  last_engaged={ts.strftime('%Y-%m-%d %H:%M:%S')}  ({int(age.total_seconds() // 3600)}h ago)")
+                self.logger.log({
+                    'event': 'spike_engagement_loaded', 'component': 'spike',
+                    'path': self.engagement_log_path, 'entry_count': len(data),
+                    'engagements': [{'channel_id': str(cid), 'last_engaged': ts.isoformat()}
+                        for cid, ts in sorted(data.items(), key=lambda item: item[1], reverse=True)],
+                })
                 # Convert to defaultdict
                 log = defaultdict(lambda: datetime.min)
                 log.update(data)
                 return log
             except Exception as e:
                 self.logger.warning(f"dmn.spike.engagement.load.err path={self.engagement_log_path} msg={e}")
-                print(f"[spike] ERROR loading engagement log: {e}")
         else:
-            print(f"[spike] no engagement log found at {self.engagement_log_path} — starting fresh")
+            self.logger.info(f"dmn.spike.engagement.new path={self.engagement_log_path}")
         return defaultdict(lambda: datetime.min)
 
     def _snapshot_engagement(self) -> dict:

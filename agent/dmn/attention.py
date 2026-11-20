@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from bot_config import config
 from themer.theme_cache import themes as _themes, snapshot as _snapshot
 from themer.theme_cache import invalidate as _invalidate, invalidate_all, info as _info, paths_for, checkpoint_path
+from themer.theme_cache import state_for
 from themer.theme_extraction import extract_scopes, tokens
 
 
@@ -37,8 +38,13 @@ def snapshot_theme_cache(memory_index=None)->Dict:
 
 
 def format_themes_for_prompt(mi,uid:str,spike:bool=False,k_user:int=12,k_global:int=8,mode:str="just_user")->str:
-    ut=get_user_themes(mi,uid) if uid else []
-    gt=get_current_themes(mi)
+    if mi is not None and state_for(mi).managed:
+        published = _snapshot(mi)
+        ut = published['user_themes'].get(str(uid), []) if uid else []
+        gt = published['global_themes']
+    else:
+        ut=get_user_themes(mi,uid) if uid else []
+        gt=get_current_themes(mi)
     if spike:k_user*=2
     ut=ut[:k_user]
     gt=[t for t in gt if t not in ut][:k_global]
@@ -108,6 +114,11 @@ def get_user_themes(memory_index,user_id:str)->List[str]:
 
 
 def get_themes(memory_index,user_id=None,include_global=True)->List[str]:
+    if memory_index is not None and state_for(memory_index).managed:
+        published = _snapshot(memory_index)
+        g = published['global_themes'] if include_global else []
+        u = published['user_themes'].get(str(user_id), []) if user_id else []
+        return list(dict.fromkeys([*u, *g]))
     g=get_current_themes(memory_index) if include_global else []
     u=get_user_themes(memory_index,user_id) if memory_index is not None and user_id else []
     return list(dict.fromkeys([*u,*g]))
@@ -140,12 +151,18 @@ def invalidate_user_cache(user_id, memory_index=None):
 
 
 def purge_theme_cache(memory_index,user_id=None):
-    cp,mp=paths_for(memory_index,user_id)
-    for path in (cp,mp):
-        if path is not None:path.unlink(missing_ok=True)
-    checkpoint = checkpoint_path(memory_index)
-    if checkpoint is not None:checkpoint.unlink(missing_ok=True)
-    _invalidate(memory_index)
+    state = state_for(memory_index)
+    _invalidate(memory_index, clear=True)
+    with state.build_lock:
+        cp,mp=paths_for(memory_index,user_id)
+        for path in (cp,mp):
+            if path is not None:path.unlink(missing_ok=True)
+        checkpoint = checkpoint_path(memory_index)
+        if checkpoint is not None:checkpoint.unlink(missing_ok=True)
+        state.loaded = False
+        state.pending_records = None
+        state.document_cache, state.aggregates = {}, {}
+        state.checkpoint_dirty = False
 
 
 def theme_cache_info(memory_index=None,user_id=None)->Dict:

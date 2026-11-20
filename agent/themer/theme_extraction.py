@@ -53,7 +53,7 @@ def candidates(text, stopwords, allowed=None):
     return frozenset(result)
 
 
-def fingerprint(snapshot, settings):
+def fingerprint(snapshot, settings, checkpoint=None, batch_size=128):
     digest = hashlib.blake2b(digest_size=20)
     digest.update(pickle.dumps((VERSION, settings), protocol=5))
     # Stream rows; do not build a second string representation of a large corpus.
@@ -61,7 +61,9 @@ def fingerprint(snapshot, settings):
              sorted((str(k), v) for k, v in snapshot.get("user_memories", {}).items()),
              sorted(snapshot.get("inverted_index", {}).items()))
     for group in parts:
-        for part in group:
+        for position, part in enumerate(group):
+            if checkpoint and position % batch_size == 0:
+                checkpoint()
             digest.update(pickle.dumps(part, protocol=5))
         digest.update(b"\0")
     return digest.hexdigest()
@@ -87,21 +89,25 @@ def _update_evidence(record, direction, docs, evidence):
                 del scoped[phrase]
 
 
-def restore_records(records):
+def restore_records(records, checkpoint=None, batch_size=128):
     """Recreate disposable indexes from one persisted copy of each contribution."""
     document_cache, docs, evidence = {}, {}, {}
-    for record in records.values():
+    for position, record in enumerate(records.values()):
+        if checkpoint and position % batch_size == 0:
+            checkpoint()
         key, document, contributions, scopes = record
         document_cache[key[0]] = (key, document, contributions)
         _update_evidence(record, 1, docs, evidence)
     return document_cache, {'records': records, 'docs': docs, 'evidence': evidence}
 
 
-def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=None, aggregates=None):
+def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=None, aggregates=None, checkpoint=None, batch_size=128):
     """Return ranked evidence for global and owner-specific themes in one pass."""
     memories = snapshot.get("memories", [])
     surviving = defaultdict(Counter)
-    for term, postings in snapshot.get("inverted_index", {}).items():
+    for position, (term, postings) in enumerate(snapshot.get("inverted_index", {}).items()):
+        if checkpoint and position % batch_size == 0:
+            checkpoint()
         if term in stopwords:
             continue
         for mid, count in Counter(postings).items():
@@ -118,7 +124,9 @@ def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=
     document_cache = {} if document_cache is None else document_cache
     stop_key = frozenset(stopwords)
 
-    for mid, weights in surviving.items():
+    for position, (mid, weights) in enumerate(surviving.items()):
+        if checkpoint and position % batch_size == 0:
+            checkpoint()
         text = memories[mid]
         if not isinstance(text, str):
             continue
@@ -145,7 +153,9 @@ def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=
         record = (key, document, contributions, scopes)
         records[mid] = record
         _update_evidence(record, 1, docs, evidence)
-    for mid in records.keys() - surviving.keys():
+    for position, mid in enumerate(records.keys() - surviving.keys()):
+        if checkpoint and position % batch_size == 0:
+            checkpoint()
         _update_evidence(records.pop(mid), -1, docs, evidence)
     active_texts = {record[0][0] for record in records.values()}
     for text in document_cache.keys() - active_texts:
@@ -155,7 +165,9 @@ def extract_scopes(snapshot, stopwords, top_n=32, min_support=8, document_cache=
         # Small corpora use a lower floor, consistently on startup and refresh.
         floor = min(max(2, min_support), max(2, math.ceil(math.sqrt(len(docs.get(scope, {}))))))
         rows = []
-        for phrase, supported in evidence.get(scope, {}).items():
+        for position, (phrase, supported) in enumerate(evidence.get(scope, {}).items()):
+            if checkpoint and position % batch_size == 0:
+                checkpoint()
             if len(supported) < floor:
                 continue
             rows.append({"theme": " ".join(phrase), "support": len(supported),

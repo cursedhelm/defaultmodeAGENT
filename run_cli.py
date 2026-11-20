@@ -28,6 +28,14 @@ def parser():
     result.add_argument('--list', action='store_true', help='List agent profiles')
     result.add_argument('--doctor', action='store_true', help='Check paths/dependencies without generating')
     result.add_argument('--home', type=Path, help='Explicit application checkout root')
+    sleep = result.add_argument_group('sleep-time training (no provider connection)')
+    sleep.add_argument('--sleep', nargs='+', metavar='ACTION',
+                       help='status | start | run | cancel | log [RUN] | search QUERY | select REPO | '
+                            'download [REPO] | promote RUN | rollback | schedule HH:MM|off')
+    sleep.add_argument('--method', choices=['sft', 'dpo'], help='Override sleep.method for start/run')
+    sleep.add_argument('--author', help='Limit --sleep search to one Hugging Face owner')
+    sleep.add_argument('--run-id', help=argparse.SUPPRESS)
+    sleep.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
     return result
 
 

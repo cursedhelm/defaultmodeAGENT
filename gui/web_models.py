@@ -75,3 +75,24 @@ class MessageRequest(RequestModel):
 
 class Membership(RequestModel):
     participant_id: str
+
+
+class SleepStart(RequestModel):
+    method: Literal['sft', 'dpo'] | None = None
+
+
+class SleepSelect(RequestModel):
+    repo: str = Field(pattern=r'^[A-Za-z0-9][\w.-]*/[\w.-]+$', max_length=200)
+    revision: str | None = Field(default=None, max_length=100)
+
+
+class SleepSchedule(RequestModel):
+    time: str | None = Field(default=None, pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+
+
+class SleepRun(RequestModel):
+    run_id: str = Field(pattern=r'^[\w-]{1,80}$')
+
+
+class SleepSettings(RequestModel):
+    values: dict = Field(default_factory=dict)

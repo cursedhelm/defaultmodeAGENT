@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import contextmanager
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -17,6 +18,7 @@ class Terminal:
         self.theme = theme
         self.progress_text = ''
         self.prompt_app = None
+        self.loading_display = None
         self.plain = plain or theme == 'mono' or not output.isatty()
         self.console = Console(file=output, no_color=self.plain, highlight=False)
         self.diagnostics = Console(file=sys.stderr, no_color=self.plain, highlight=False)
@@ -31,6 +33,22 @@ class Terminal:
         self.progress_text = text
         if self.prompt_app:
             self.prompt_app.invalidate()
+        elif self.loading_display:
+            self.loading_display.update(Text(text), refresh=True)
+
+    @contextmanager
+    def loading_status(self, enabled):
+        if not enabled or not self.diagnostics.is_terminal:
+            yield
+            return
+        from rich.live import Live
+        with Live(Text(''), console=self.diagnostics, transient=True, auto_refresh=False,
+                redirect_stdout=True, redirect_stderr=True) as display:
+            self.loading_display = display
+            try:
+                yield
+            finally:
+                self.loading_display = None
 
     def recalled(self, memories, context):
         rows = [{'text': text, 'score': score} for text, score in memories]

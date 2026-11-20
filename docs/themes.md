@@ -32,34 +32,58 @@ user themes use the same evidence restricted to that owner's memories.
 
 Each memory-index instance owns its derived cache. Additions, save requests used
 by DMN decay/thinning, compaction, explicit saves, and disk reloads advance its
-source revision. Reads observe external file changes before accepting a cached
-revision. Attention settings are also part of the cache key.
+source revision. Background refreshes observe external file changes before
+accepting a cached revision. Attention settings are also part of the cache key.
 
-An unchanged revision returns cached results without scanning the corpus. On a
+An unchanged revision lets background maintenance skip scanning the corpus. On a
 change, extraction snapshots text, owners, and postings together under the index
 lock. Unchanged memory contributions are reused; changed contributions update
 the evidence aggregates. A source fingerprint prevents needless work when a
-revision advanced without changing content. Async chat, reading, and active
-SPIKE consumers run extraction off the event loop.
+revision advanced without changing content. Background extraction runs off the
+event loop; chat, reading and SPIKE consumers use published rows.
 
-Changes refresh on demand; they no longer wait for a 24-hour timer. The existing
-`refresh_interval_hours` setting remains only for expiry metadata in read-only
-snapshots. Legacy text-only theme caches are rebuilt on first use.
+Connected CLI, web/TUI and Discord runtimes read the last completed snapshot.
+Reads never refresh, hydrate evidence, fingerprint memory, or wait for the
+evidence-construction lock. Global and user prompt themes come from one published
+snapshot. A runtime-owned background task refreshes at most once every
+`attention.theme_refresh_seconds` (default 300 seconds), coalescing intervening
+changes. It runs even when periodic DMN generation is disabled.
+
+The task uses existing background admission and pauses at batch boundaries while
+foreground turns, inference, other background episodes, or processing pauses take
+priority. `theme_work_batch_size` (128) controls evidence work between checks;
+`theme_poll_seconds` (0.1) controls priority polling. Snapshot copying, individual
+memory processing and OS file operations are bounded by their own operation size;
+the worker is cooperative, rather than forcibly preempted. It publishes complete
+results under a short lock, retaining the previous snapshot on refresh failure.
+Startup reads only compact global/user metadata; a missing snapshot supplies no
+themes until the first background build completes. Shutdown joins owned work.
+
+The existing `refresh_interval_hours` setting remains only for expiry metadata.
+Explicit refresh hooks and standalone indexes without a runtime retain synchronous
+refresh behavior. Purging clears published rows and supersedes any in-flight
+refresh before removing its evidence, so it cannot republish the purged snapshot.
 
 Each agent also keeps a versioned `themes/evidence.pkl` checkpoint with its
 theme rows and per-memory contribution records. It uses the existing atomic
 pickle pattern: stream to a temporary file, flush and sync it, then replace the
-previous checkpoint. Missing, corrupt or incompatible evidence falls back to
-ordinary extraction. Attention settings and extractor/checkpoint versions must
-match before loading a checkpoint.
+previous checkpoint. Runtime refreshes save the small result files after each
+publication, but write evidence at most once per `theme_checkpoint_seconds`
+(default 1800 seconds). An existing evidence checkpoint starts that interval when
+loaded. Explicit refreshes and standalone indexes checkpoint immediately. Shutdown
+does not force another large checkpoint; compact results remain usable even when
+evidence is older. Missing, corrupt or incompatible evidence falls back to ordinary
+extraction in the background. Attention settings and extractor/checkpoint versions
+must match before loading a checkpoint.
 
-On restart, an exact source fingerprint restores global and owner rows without
-extraction or rewriting caches. The larger in-memory evidence indexes are rebuilt
-lazily from saved contributions when a later change needs them. If memory changed
-before restart, the saved evidence provides a baseline for the existing incremental
-extractor; stale rows are refreshed before use. Explicit force refresh bypasses
-persisted rows, and purging either global or owner themes removes the combined
-evidence checkpoint too.
+On runtime restart, compact metadata restores global and matching owner rows
+without opening the large evidence checkpoint. Background maintenance compares
+the source fingerprint, loading saved contributions only when a change requires
+them. The larger in-memory evidence indexes are rebuilt lazily from contributions.
+If memory changed before restart, the saved evidence provides a baseline for the
+incremental extractor while interactions continue using compact saved results.
+Explicit force refresh bypasses persisted rows, and purging either global or
+owner themes removes the combined evidence checkpoint too.
 
 The familiar per-agent `themes.pkl` files still contain lists of labels for
 existing readers. Their metadata includes extractor version, source signature,
@@ -70,8 +94,9 @@ baseline until the first evidence checkpoint is created. No inference trigger is
 wired to these values yet.
 
 Live theme snapshots require the particular memory index and do not refresh,
-read files, or write anything. Prompt rendering no longer uses a separate stale
-memoization layer. Attention cooldowns are isolated by index and user as well.
+read files, or write anything. They expose background refresh activity and the
+last refresh error. Prompt rendering and attention use the same published state.
+Attention cooldowns are isolated by index and user as well.
 
 ## Cost and limits
 

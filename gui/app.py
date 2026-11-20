@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -18,7 +19,8 @@ from bot_config import EmbeddingConfig, config, config_scope
 from gui.web_editors import Conflict, public_schema
 from gui.web_manager import Manager
 from gui.web_models import (ConfigUpdate, ConnectRequest, LaunchRequest, MemoryCommit,
-    Membership, MessageRequest, Persona, ProfileCreate, PromptUpdate, RoomCreate)
+    Membership, MessageRequest, Persona, ProfileCreate, PromptUpdate, RoomCreate,
+    SleepRun, SleepSchedule, SleepSelect, SleepSettings, SleepStart)
 from gui.web_viz import Visualization
 from tui import shared
 
@@ -33,6 +35,13 @@ def create_app(paths=None):
         app.state.viz = Visualization(manager.editors, manager.settings)
         app.state.token = secrets.token_urlsafe(32)
         await manager.scan_processes()
+        shelves = {}
+        def shelf_signatures():
+            from tools.bookshelf.view import BookshelfView
+            root = manager.paths.cache_dir
+            return {name: BookshelfView(root / name / 'bookshelf', config.bookshelf.database_filename).signature()
+                    for name in BookshelfView.agents(root)}
+        shelves.update(await asyncio.to_thread(shelf_signatures))
         async def watch():
             while True:
                 await asyncio.sleep(5)
@@ -41,6 +50,11 @@ def create_app(paths=None):
                         process['running'] = await asyncio.to_thread(shared.check_pid_running, process['pid'])
                 await manager.scan_processes()
                 manager.events.emit('status')
+                # READER commits happen in the agent process; a db/WAL change is the signal.
+                for agent, signature in (await asyncio.to_thread(shelf_signatures)).items():
+                    if shelves.get(agent) != signature:
+                        shelves[agent] = signature
+                        manager.events.emit('bookshelf', agent=agent)
         monitor = asyncio.create_task(watch())
         try:
             yield
@@ -268,6 +282,140 @@ def create_app(paths=None):
                 manager().embedding_owner = None
                 return {'stopped': True}
         return manager().operation(f'Embedding {action}', execute)
+
+    def sleep_service(agent):
+        from sleeptime.service import SleepService
+        manager().editors.agent(agent)
+        return SleepService(manager().paths.root, agent)
+
+    async def sleep_call(agent, method, *args):
+        result = await asyncio.to_thread(lambda: getattr(sleep_service(agent), method)(*args))
+        manager().events.emit('sleep', agent=agent)
+        return result
+
+    @app.get('/api/agents/{agent}/sleep')
+    async def sleep_status(agent: str, gate: bool = False):
+        # The gate briefly probes every agent's lease, so it runs only when asked for.
+        return await asyncio.to_thread(lambda: sleep_service(agent).status(check_gate=gate))
+
+    @app.get('/api/agents/{agent}/sleep/runs/{run_id}')
+    async def sleep_run(agent: str, run_id: str, lines: int = Query(200, ge=1, le=2000)):
+        return await asyncio.to_thread(lambda: sleep_service(agent).run(run_id, lines))
+
+    @app.get('/api/agents/{agent}/sleep/settings')
+    async def sleep_settings(agent: str):
+        return await asyncio.to_thread(lambda: sleep_service(agent).run_settings())
+
+    @app.put('/api/agents/{agent}/sleep/settings')
+    async def sleep_update_settings(agent: str, body: SleepSettings):
+        result = await sleep_call(agent, 'update_run_settings', body.values)
+        manager().events.emit('config', agent=agent)
+        return result
+
+    @app.post('/api/agents/{agent}/sleep/start', status_code=202)
+    async def sleep_start(agent: str, body: SleepStart):
+        return await sleep_call(agent, 'start', body.method)
+
+    @app.post('/api/agents/{agent}/sleep/cancel')
+    async def sleep_cancel(agent: str):
+        return await sleep_call(agent, 'cancel')
+
+    @app.post('/api/agents/{agent}/sleep/promote')
+    async def sleep_promote(agent: str, body: SleepRun):
+        return await sleep_call(agent, 'promote', body.run_id)
+
+    @app.post('/api/agents/{agent}/sleep/rollback')
+    async def sleep_rollback(agent: str):
+        return await sleep_call(agent, 'rollback')
+
+    @app.put('/api/agents/{agent}/sleep/schedule')
+    async def sleep_schedule(agent: str, body: SleepSchedule):
+        return await sleep_call(agent, 'set_schedule', body.time)
+
+    @app.post('/api/agents/{agent}/sleep/select')
+    async def sleep_select(agent: str, body: SleepSelect):
+        result = await sleep_call(agent, 'select', body.repo, body.revision)
+        manager().events.emit('config', agent=agent)
+        return result
+
+    @app.post('/api/agents/{agent}/sleep/download', status_code=202)
+    async def sleep_download(agent: str, body: SleepSelect | None = None):
+        return await sleep_call(agent, 'download', body.repo if body else None)
+
+    # -- bookshelf (read-only; safe while the agent's READER is running) ---------
+    def shelf(agent):
+        from tools.bookshelf.view import BookshelfView
+        manager().editors.agent(agent)
+        return BookshelfView.for_agent(manager().paths.cache_dir, agent, config.bookshelf.database_filename)
+
+    def shelf_reader(view, agent, reader):
+        return view.resolve_reader(agent, reader)
+
+    def book_id(value):
+        if not re.fullmatch(r'[0-9a-f]{8,64}', value):
+            raise ValueError('Invalid book id')
+        return value
+
+    def shelf_media(agent, book):
+        base = f'/api/agents/{quote(agent)}/bookshelf/books/{book_id(book)}/media/'
+        return lambda src: base + quote(src)
+
+    @app.get('/api/agents/{agent}/bookshelf')
+    async def bookshelf(agent: str, reader: str | None = None):
+        from tools.bookshelf.view import render_html
+        view = shelf(agent)
+        def load():
+            payload = view.overview(agent, reader).model_dump(mode='json')
+            last = payload.get('last_read')
+            if last:
+                media = shelf_media(agent, last['book_id'])
+                last['excerpt_html'] = render_html(last['excerpt'], media)
+                last['reflection_html'] = render_html(last['reflection'], media)
+            return payload
+        return await asyncio.to_thread(load)
+
+    @app.get('/api/agents/{agent}/bookshelf/journal')
+    async def bookshelf_journal(agent: str, reader: str | None = None, book: str | None = None,
+                                limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)):
+        view = shelf(agent)
+        def load():
+            from tools.bookshelf.view import render_html
+            entries = view.journal(shelf_reader(view, agent, reader), book_id(book) if book else None, limit, offset)
+            return {'entries': [{**entry.model_dump(mode='json'),
+                                 'html': render_html(entry.reflection, shelf_media(agent, entry.book_id))}
+                                for entry in entries]}
+        return await asyncio.to_thread(load)
+
+    @app.get('/api/agents/{agent}/bookshelf/books/{book}/outline')
+    async def bookshelf_outline(agent: str, book: str, reader: str | None = None):
+        view = shelf(agent)
+        return {'sections': await asyncio.to_thread(lambda: view.outline(book_id(book), shelf_reader(view, agent, reader)))}
+
+    @app.get('/api/agents/{agent}/bookshelf/books/{book}/chunks/{ordinal}')
+    async def bookshelf_chunk(agent: str, book: str, ordinal: int, reader: str | None = None):
+        from tools.bookshelf.view import render_html
+        view = shelf(agent)
+        media = shelf_media(agent, book)
+        def load():
+            chunk = view.chunk(book, ordinal, shelf_reader(view, agent, reader))
+            payload = chunk.model_dump(mode='json', exclude={'text'})
+            payload['html'] = render_html(chunk.text, media)
+            if chunk.reflection:
+                payload['reflection']['html'] = render_html(chunk.reflection.reflection, media)
+            return payload
+        return await asyncio.to_thread(load)
+
+    @app.get('/api/agents/{agent}/bookshelf/books/{book}/media/{path:path}')
+    async def bookshelf_media(agent: str, book: str, path: str):
+        view = shelf(agent)
+        return FileResponse(await asyncio.to_thread(view.media_path, book_id(book), path),
+                            headers={'Cache-Control': 'private, max-age=3600'})
+
+    @app.get('/api/hf/search')
+    async def hf_search(q: str = Query(min_length=1, max_length=200), author: str | None = None,
+                        limit: int = Query(20, ge=1, le=50)):
+        from sleeptime.service import search
+        return {'results': await asyncio.to_thread(search, q, author, limit)}
 
     @app.post('/api/agents/{agent}/viz/build', status_code=202)
     async def build_viz(agent: str, method: str = 'lsa', refresh: bool = False, rebuild: bool = False):

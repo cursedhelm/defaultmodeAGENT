@@ -28,8 +28,9 @@ from interactions import CommandRequest, Output, SurfaceRef
 from turns import coordinator_for, identity_for
 
 from cli.storage import ConfigEdits, Sessions, public, words
-from cli.observations import configure_console_logging, observe_api
+from cli.observations import configure_console_logging, observe_api, ObservedLogger
 from cli.users import directory, name_map, resolve
+from cli.status import StatusBar, COMMANDS as STATUS_COMMANDS, QUIET_COMMANDS
 
 HOST_HELP = {
     'help': 'Show commands', 'providers': 'List providers and endpoints',
@@ -44,6 +45,7 @@ HOST_HELP = {
     'recall': '[on|off] · display full selected memories',
     'thinking': '[on|off] · display model thinking traces',
     'progress': '[on|off] · show one updating progress line',
+    'background': '[on|off] · show a quiet background activity suffix',
     'verbosity': '[WARNING|INFO|DEBUG|ERROR|CRITICAL] · terminal log threshold',
     'tools': 'Show tools bound to the current identity and pending files',
     'attach': 'PATH · attach file to next message', 'attachments': 'List pending files',
@@ -55,6 +57,7 @@ HOST_HELP = {
     'users': 'List existing users, linked platforms and memory counts',
     'pwd': 'Show logical working directory', 'cd': 'PATH · set logical working directory',
     'logs': '[arguments] · shared get_logs command', 'doctor': 'Check local setup',
+    'sleep': 'Show sleep-time training status; runs start with dmn AGENT --sleep start once agents stop',
     'exit': 'Close and flush runtime', 'quit': 'Close and flush runtime',
 }
 
@@ -77,6 +80,7 @@ class Host:
         self.operation_lock = asyncio.Lock()
         self.failed = False
         self.closing = False
+        self.activity = StatusBar(self)
 
     async def users(self):
         def load():
@@ -123,6 +127,10 @@ class Host:
 
     def event(self, event):
         if self.environment:
+            if event.get('kind') == 'utterance' and event.get('author_id') == self.actor:
+                self.activity.message(event)
+            elif event.get('kind') == 'membership':
+                self.activity.sync_deliveries()
             self.terminal.event(event, self.repository, self.actor)
 
     def open_session(self, *, identifier=None, new=False):
@@ -160,6 +168,7 @@ class Host:
                 runtime = await loading
                 raise
             runtime.lease = lease
+            runtime._log = ObservedLogger(runtime.logger, self.activity)
             # Only handler thresholds are changed, so SQL diagnostics still receive INFO.
             runtime.settings.logging.enable_console = True
             configure_console_logging(self.settings.cli.console_log_level)
@@ -167,6 +176,7 @@ class Host:
             runtime._api._console_preview = lambda *args, **kwargs: None
             observe_api(runtime, self)
             runtime.on_memories_recalled = self.recalled
+            runtime.on_progress = self.activity.observe
             runtime.user_names.update(shared.load_tui_names(self.agent))
             runtime.user_names.update({p['id']: p['name'] for p in self.repository.query('SELECT id,name FROM participants')})
             system = yaml.safe_load(shared.PATHS.bot_system_prompts(self.agent).read_text(encoding='utf-8'))
@@ -218,13 +228,16 @@ class Host:
         identifier = 'cli:' + uuid.uuid4().hex
         metadata = {'platform': 'tui', 'channel_id': self.room_id, 'turn_id': identifier, 'source': 'cli'}
         # Same lock order as ChatEnvironment, including foreground admission.
-        async with coordinator_for(session.runtime).turn(identifier, metadata) as admitted, session.lock:
-            if not admitted:
-                raise RuntimeError('Runtime is closing')
-            await session.ready.wait()
-            with config_scope(session.runtime.settings):
-                session.runtime.turn_metadata = metadata
-                yield session.runtime
+        metadata['operation_id'] = self.activity.operation_id
+        with self.activity.phase('waiting', 'for current reply') as admitted_status:
+            async with coordinator_for(session.runtime).turn(identifier, metadata) as admitted, session.lock:
+                if not admitted:
+                    raise RuntimeError('Runtime is closing')
+                await session.ready.wait()
+                admitted_status()
+                with config_scope(session.runtime.settings):
+                    session.runtime.turn_metadata = metadata
+                    yield session.runtime
 
     async def choose(self, provider, model=None):
         self.settings.providers.for_provider(provider)
@@ -330,7 +343,8 @@ class Host:
         return {'agent': self.agent, 'session': self.info.id, 'actor': self.actor, 'name': self.name,
             'workspace': str(self.workspace), 'state': self.session.state if self.session else 'disconnected',
             'provider': state.api_type if state else None, 'model': state.model_name if state else None,
-            'pending_files': list(self.pending), 'unsaved_config': bool(self.edits.patch)}
+            'pending_files': list(self.pending), 'unsaved_config': bool(self.edits.patch),
+            'activity': self.activity.snapshot()}
 
     def queue(self):
         return {'scheduler': scheduler_for(self.session.runtime).state if self.session else {},
@@ -338,6 +352,7 @@ class Host:
             'cli_operations': len(self.operations)}
 
     def stop(self):
+        self.activity.request_stop()
         current = asyncio.current_task()
         for task in tuple(self.operations):
             if task is not current:
@@ -361,25 +376,41 @@ class Host:
         return task
 
     async def handle(self, text):
+        stripped = text.strip()
+        if not stripped and not self.pending:
+            return
+        is_command = stripped.startswith('/') and not stripped.startswith('//')
+        command = stripped[1:].split(None, 1)[0].lower() if is_command and stripped[1:].strip() else 'help'
+        if is_command and command in QUIET_COMMANDS:
+            return await self._handle(text)
+        with self.activity.operation('command' if is_command else 'message'):
+            return await self._handle(text)
+
+    async def _handle(self, text):
         text = text.strip()
         if text.startswith('/') and not text.startswith('//'):
             parts = text[1:].split(None, 1)
             command = parts[0].casefold() if parts else 'help'
             tail = parts[1] if len(parts) > 1 else ''
             # These controls remain available while another operation awaits a model.
-            if command in {'stop', 'status', 'queue', 'help', 'doctor', 'recall', 'thinking', 'progress', 'verbosity'}:
+            if command in {'stop', 'status', 'queue', 'help', 'doctor', 'recall', 'thinking', 'progress', 'verbosity', 'background'}:
                 await self.command(command, tail)
                 return
             async with self.operation_lock:
-                await self.command(command, tail)
+                phase, subject = STATUS_COMMANDS.get(command, ('updating', ''))
+                if command == 'config' and tail.strip() != 'save':
+                    phase, subject = 'reading', 'settings'
+                with self.activity.phase(phase, subject):
+                    await self.command(command, tail)
         elif text or self.pending:
             async with self.operation_lock:
                 if not self.session:
                     raise RuntimeError('Choose /provider PROVIDER or /use PROVIDER MODEL first')
                 if not self.session.runtime.processing_enabled:
                     raise RuntimeError('Foreground processing is paused; use /resume')
-                await self.environment.publish(self.room_id, self.actor, text,
-                    reply_id=self.reply_id, attachment_ids=tuple(self.pending))
+                with self.activity.phase('preparing'):
+                    await self.environment.publish(self.room_id, self.actor, text,
+                        reply_id=self.reply_id, attachment_ids=tuple(self.pending))
                 self.pending, self.reply_id = [], None
                 # Queue details remain available through /queue and JSON event IDs.
 
@@ -393,12 +424,19 @@ class Host:
                 '\nEnter sends · Alt+Enter adds a line · // sends a literal slash · Ctrl+C stops replies')
         elif command == 'status':
             show(self.status())
+        elif command == 'sleep':
+            from cli.sleep import render_status
+            from sleeptime.service import SleepService
+            service = SleepService(self.home, self.agent)
+            # This session holds the agent's lease, so the gate check would only report itself.
+            show(render_status(await asyncio.to_thread(service.status, False)))
         elif command == 'queue':
             show(self.queue())
         elif command == 'stop':
             self.stop()
-        elif command in {'recall', 'thinking', 'progress'}:
-            field = {'recall': 'show_recalled_memories', 'thinking': 'show_thinking_traces', 'progress': 'show_progress'}[command]
+        elif command in {'recall', 'thinking', 'progress', 'background'}:
+            field = {'recall': 'show_recalled_memories', 'thinking': 'show_thinking_traces', 'progress': 'show_progress',
+                'background': 'show_background_activity'}[command]
             if args:
                 if len(args) != 1 or args[0].lower() not in {'on', 'off'}:
                     raise ValueError(f'Use /{command} [on|off]')

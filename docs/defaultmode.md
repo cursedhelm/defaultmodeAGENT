@@ -39,8 +39,8 @@ memory is a bm25 inverted index over a flat list of memory strings, with per-use
 
 forgetting here is not chosen. it is what the lattice does on its own:
 
-- a memory reflected on is gently worn — `seed_decay` takes one posting entry per term, tf−1. attending to a memory consumes it a little. a memory nobody walks sits untouched; a memory walked often is slowly metabolised.
-- a cluster reflected through has its shared terms thinned as the gist concentrates into a new distillation child. the surface connections soften while the basin deepens — pathways pruned, the prototype hardened.
+- the seed of a reflection is not itself worn; the wear falls on its neighbours. a memory that keeps turning up as kin to others loses the postings it shares with them, one tf−1 at a time, so frequently-visited neighbourhoods are slowly metabolised while a memory nobody walks near sits untouched.
+- a cluster reflected through has its shared terms thinned (a budget of `decay_rate` × the overlap weight per cycle, densest associations first) as the gist concentrates into a new distillation child. the surface connections soften while the basin deepens — pathways pruned, the prototype hardened.
 - a memory that has fallen out of every posting list is let go by `_cleanup_disconnected_memories`. it died by losing all its kin. nothing decided it.
 
 survival is therefore relational, never absolute. no memory carries an importance score. a memory persists by being held by the rest — cued by everything around it — the way we keep what stays called-for and lose what stops being called. the cost of this lexical thrift is gentle and real: the lattice remembers by vocabulary, so two memories that mean the same thing in different words can pass each other unseen. the hippocampus and the spike are where meaning is welcomed back in.
@@ -104,7 +104,7 @@ tick (asyncio sleep)
   → fork:
       neighbours found  →  reflect (the model call, at inherited temperature)
                            → store distillation child (the gist carried forward)
-                           → seed_decay (tf−1) + thin neighbour overlap
+                           → thin neighbour overlap (budget = decay_rate × overlap weight)
                            → let go any now-disconnected memory
       orphan (no kin)   →  hand to the spike processor
                            → fires:    surface as presence, requeue as a seed
@@ -167,8 +167,7 @@ the character of how it's made, stated plainly:
 | component | file / function | role |
 |---|---|---|
 | lattice | `UserMemoryIndex` (memory.py) | bm25 inverted index; the substrate, the columns |
-| use-decay | `seed_decay` (defaultmode.py) | tf−1 per term on a reflected seed |
-| pruning | overlap thinning (defaultmode.py) | soften neighbour surface, deepen the basin |
+| pruning / use-decay | `_thin_overlapping_associations` (defaultmode.py) | spend a `decay_rate` budget of neighbour postings on terms shared with the seed; soften surface, deepen the basin |
 | release | `_cleanup_disconnected_memories` | let go memories fallen out of every posting list |
 | distillation | reflection write-back (defaultmode.py) | the gist, stored as a child memory |
 | hippocampus | `Hippocampus.rerank_memories` | embedding rerank blended with bm25 at retrieval |

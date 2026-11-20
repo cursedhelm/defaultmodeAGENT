@@ -1,6 +1,6 @@
 """TUI package for the DefaultMODE Agent Manager."""
 
-__all__ = ["LaunchPage", "LogsPage", "PromptsPage", "MemoryPage", "VizPage", "ConfigPage", "ChatPage"]
+__all__ = ["LaunchPage", "LogsPage", "PromptsPage", "MemoryPage", "VizPage", "ConfigPage", "ChatPage", "SleepPage", "BookshelfPage"]
 
 
 def __getattr__(name):

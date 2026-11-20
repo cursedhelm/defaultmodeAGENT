@@ -63,3 +63,8 @@ export const pretty=value=>JSON.stringify(value,null,2);
 export function readableError(error,node){node.replaceChildren(el('div',{class:'error-list'},error.message));notice(error.message,true);}
 export function observe(ctx,listener){ctx.bus.addEventListener('update',listener);return()=>ctx.bus.removeEventListener('update',listener);}
 export function id(){return crypto.randomUUID().replaceAll('-','');}
+export function progressBar(fraction,left,right){
+  const fill=el('div',{class:'progress-fill'});fill.style.width=`${Math.round(Math.max(0,Math.min(1,fraction))*100)}%`;
+  return el('div',{class:'progress'},el('div',{class:'progress-line'},el('span',{},left),el('span',{class:'small muted'},right)),
+    el('div',{class:'progress-track',role:'progressbar','aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':Math.round(fraction*100)},fill));
+}

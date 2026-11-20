@@ -8,6 +8,33 @@ from logger.log_database import connect
 init(autoreset=True)
 
 
+_console_level = logging.NOTSET
+_console_stream = None
+
+
+def configure_console_logging(level, *, stream=None):
+    """Apply one console policy to existing and future shared handlers.
+
+    Logger levels and durable SQL/file outputs keep their configured behaviour.
+    A surface may supply a stream that follows its active terminal renderer.
+    """
+    resolved = logging.getLevelNamesMapping().get(level.upper()) if isinstance(level, str) else level
+    if not isinstance(resolved, int):
+        raise ValueError(f'Unknown console log level: {level}')
+    global _console_level, _console_stream
+    _console_level = resolved
+    if stream is not None:
+        _console_stream = stream
+    loggers = [logging.getLogger(), *(item for item in logging.Logger.manager.loggerDict.copy().values()
+        if isinstance(item, logging.Logger))]
+    for logger in loggers:
+        for handler in logger.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                handler.setLevel(_console_level)
+                if _console_stream is not None:
+                    handler.setStream(_console_stream)
+
+
 def configure_transport_logging():
     """Keep transport failures, without successful HTTP calls or SDK payload dumps.
 
@@ -41,7 +68,8 @@ class BotLogger:
         for handler in list(root.handlers):
             root.removeHandler(handler)
         if config.logging.enable_console:
-            handler = logging.StreamHandler()
+            handler = logging.StreamHandler(_console_stream)
+            handler.setLevel(_console_level)
             handler.setFormatter(ColoredFormatter(format or config.logging.log_format))
             root.addHandler(handler)
         root.setLevel(level or config.logging.log_level)
@@ -66,7 +94,8 @@ class BotLogger:
         self._logger = logging.getLogger(f'bot.{self.bot_id}')
         self._logger.propagate = False
         if not self._logger.handlers and config.logging.enable_console:
-            handler = logging.StreamHandler()
+            handler = logging.StreamHandler(_console_stream)
+            handler.setLevel(_console_level)
             handler.setFormatter(ColoredFormatter(config.logging.log_format))
             self._logger.addHandler(handler)
         self._logger.setLevel(config.logging.log_level)

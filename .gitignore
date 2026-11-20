@@ -12,6 +12,7 @@
 
 # virtual environment folders
 .venv/
+.venv-train/
 
 
 # cache folder and archive folders
@@ -20,15 +21,6 @@ archive/
 prompt_archive/
 temp_files/
 scratch/
-tests/
-!tests/
-tests/*
-!tests/test_api_context_contract.py
-!tests/test_api_provider_contracts.py
-!tests/test_discord_api_worker.py
-!tests/test_memory_budgeting.py
-!tests/test_history_compression.py
-!tests/test_log_export.py
 todo/
 benchmarks/
 tests/
@@ -53,101 +45,11 @@ notes.md
 /agent/prompts/tars/
 /agent/prompts/CASFY/
 
-# Keep sensitive-span regression coverage reviewable.
-!tests/
-!tests/test_chronpression.py
-!tests/test_log_database.py
-!tests/test_log_store.py
-!tests/test_tui_user_names.py
-!tests/test_theme_extraction.py
-!tests/test_spike_dm_surface.py
-!tests/test_tui_full_logs.py
-tests/test_api_context_contract.py
-tests/test_chronpression.py
-tests/test_history_compression.py
-tests/test_api_context_contract.py
-tests/test_api_provider_contracts.py
-!tests/test_tui_chatrooms.py
-!tests/test_api_request_boundary.py
-!tests/test_dmn_decay.py
-!tests/test_shadow_memory.py
-!tests/test_bookshelf_status.py
-!tests/test_stopword_relearning.py
-!tests/test_tui_embeddings.py
-!tests/test_embedding_preparation.py
-tests/test_log_database.py
-tests/test_log_store.py
-tests/test_spike_dm_surface.py
-tests/test_theme_extraction.py
-tests/test_tui_full_logs.py
-tests/test_tui_user_names.py
-tests/test_api_context_contract.py
-tests/test_api_provider_contracts.py
-tests/test_api_provider_contracts.py
-tests/test_api_request_boundary.py
-tests/test_bookshelf_status.py
-tests/test_dmn_decay.py
-tests/test_embedding_preparation.py
-tests/test_shadow_memory.py
-tests/test_stopword_relearning.py
-tests/test_tui_embeddings.py
-tests/test_api_provider_contracts.py
 .venv/
 
 # Configuration source regression tests
-!tests/
-!tests/test_config_sources.py
-tests/test_api_provider_contracts.py
-tests/test_config_sources.py
-tests/test_tui_chatrooms.py
-tests/test_api_provider_contracts.py
-tests/test_tui_chatrooms.py
-!tests/test_interaction_contracts.py
-!tests/test_tui_model_discovery.py
-!tests/test_theme_extraction.py
-!tests/test_work_scheduling.py
-!tests/test_tui_viz.py
-docs/interaction_contracts.md
-docs/interaction_io_index.json
-docs/interaction_io_map.html
-docs/interaction_io_map.md
-docs/interaction_io_map.mmd
-docs/interaction_io_map.svg
-tests/test_api_context_contract.py
-tests/test_api_provider_contracts.py
-tests/test_discord_api_worker.py
-tests/test_embedding_preparation.py
-tests/test_interaction_contracts.py
-tests/test_log_export.py
-tests/test_memory_budgeting.py
-tests/test_tui_chatrooms.py
-tests/test_tui_embeddings.py
-tests/test_tui_model_discovery.py
-tests/test_work_scheduling.py
-tests/test_api_context_contract.py
-tests/test_api_provider_contracts.py
-tests/test_discord_api_worker.py
-tests/test_embedding_preparation.py
-tests/test_log_export.py
-tests/test_memory_budgeting.py
-tests/test_tui_chatrooms.py
-tests/test_tui_embeddings.py
-tests/test_api_context_contract.py
-tests/test_api_provider_contracts.py
-tests/test_discord_api_worker.py
-tests/test_embedding_preparation.py
-tests/test_log_export.py
-tests/test_memory_budgeting.py
-tests/test_tui_chatrooms.py
-tests/test_tui_embeddings.py
-!tests/test_relational_selves.py
-!tests/test_tui_model_discovery.py
-!tests/test_tui_embeddings.py
-
-# Inference visibility and recovery regression coverage
-!tests/test_work_scheduling.py
-!tests/test_log_store.py
-!tests/test_tui_full_logs.py
+tests/
 
 # docslop
 docs/docslop/
+research/

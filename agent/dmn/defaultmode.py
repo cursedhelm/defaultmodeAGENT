@@ -84,9 +84,6 @@ class DMNProcessor:
         self.chron_compression_max = dmn_config.chron_compression_max
         # Search similarity settings
         self.similarity_threshold = dmn_config.similarity_threshold
-        # Legacy configuration retained for compatibility; decay_rate controls thinning.
-        self.thin_p_min = dmn_config.thin_p_min
-        self.thin_p_max = dmn_config.thin_p_max
         # Store modes from config
         self.modes = dmn_config.modes
         # Set initial mode
@@ -550,7 +547,7 @@ class DMNProcessor:
             if not stored:
                 await self.memory_index.add_memory_async(user_id, thought_memory)
 
-            # Spend decay_rate of the encountered overlap weight, without seed wear
+            # Spend decay_rate of the encountered overlap weight (seed is not worn)
             # or per-term random draws. Unique neighbour associations remain intact.
             if 'memory_update_state' in locals():
                 thinned = self._thin_overlapping_associations(memory_update_state)
@@ -701,5 +698,3 @@ class DMNProcessor:
         self.top_k = int(p["top_k"])
         self.fuzzy_overlap_threshold = int(p["fuzzy_overlap_threshold"])
         self.fuzzy_search_threshold = int(p["fuzzy_search_threshold"])
-        self.thin_p_min = float(p.get("thin_p_min", self.thin_p_min))
-        self.thin_p_max = float(p.get("thin_p_max", self.thin_p_max))

@@ -175,9 +175,11 @@ def serve_command(profile: EmbeddingConfig) -> list[str]:
         raise ValueError('Enter a model alias')
     args = [] if Path(executable).stem.lower() == 'llama-server' else ['serve']
     budget = min(profile.max_embed_tokens, embedding_model_limit(profile.hf_repo) or profile.max_embed_tokens)
+    cpu_only = ['--n-gpu-layers', '0'] if config.compute.embedding_on_cpu else []
     return [executable, *args, '-hf', profile.hf_repo, '--embedding', '--host', parsed.hostname,
             '--port', str(parsed.port or 80), '--batch-size', str(budget), '--ubatch-size', str(budget),
-            '--ctx-size', str(budget), '--parallel', '1', '--log-verbosity', '2', '--alias', profile.model]
+            '--ctx-size', str(budget), '--parallel', '1', '--log-verbosity', '2', *cpu_only,
+            '--alias', profile.model]
 
 
 class EmbeddingServer:

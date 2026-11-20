@@ -3,6 +3,19 @@ import os
 from pathlib import Path
 
 
+def _sleeping_message(path):
+    """A sleep run holds the agent's lease while it trains; say so instead of blaming a host."""
+    import json
+    marker = path.parent / 'sleeptime' / 'sleep.json'
+    try:
+        data = json.loads(marker.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return (f"{path.parent.name} is sleeping (run {data.get('run_id')}, stage {data.get('stage')}, "
+            f"since {data.get('started')}). Wait for it to finish or cancel it with "
+            f"dmn {path.parent.name} --sleep cancel.")
+
+
 class RuntimeLease:
     def __init__(self, path):
         path = Path(path)
@@ -21,7 +34,8 @@ class RuntimeLease:
                 fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             self.file.close()
-            raise RuntimeError('This agent already has a writable runtime. Disconnect Chat or stop Discord first.') from exc
+            raise RuntimeError(_sleeping_message(path) or
+                               'This agent already has a writable runtime. Disconnect Chat or stop Discord first.') from exc
 
     def close(self):
         if not self.file.closed:

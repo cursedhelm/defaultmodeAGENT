@@ -221,6 +221,9 @@ class TUIRuntime:
         from tools.selves.service import SelfService
         self.self_service = SelfService(self, memory_index, prompt_formats, system_prompts)
         with config_scope(self.settings):
+            from themer.background import start_theme_worker
+            start_theme_worker(self, memory_index)
+            self.track_task(asyncio.create_task(self._api.warm_local_models()))
             await self.self_service.start()
             if self.settings.spike.enabled:
                 self._spike = SpikeProcessor(self, memory_index, self.cache.get_cache_dir("spike"))
@@ -247,6 +250,8 @@ class TUIRuntime:
 
     async def close(self):
         from turns import coordinator_for
+        if getattr(self, 'theme_worker', None):
+            await self.theme_worker.stop()
         if getattr(self, 'self_service', None):
             await self.self_service.stop()
         await coordinator_for(self).close()

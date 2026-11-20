@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import sys
-import time
 
 from tui import shared
 from bot_config import config_for_agent
@@ -17,24 +16,9 @@ from cli.observations import configure_console_logging
 
 
 async def progress(host):
-    started = None
     while True:
+        host.terminal.progress(host.activity.render(width=host.terminal.console.width))
         await asyncio.sleep(host.settings.cli.progress_interval_seconds)
-        session = host.session
-        state = host.queue() if host.environment else {}
-        scheduler = state.get('scheduler', {})
-        active = bool(host.operations or (host.environment and host.environment.tasks) or
-            (session and not session.ready.is_set()))
-        if active:
-            started = started or time.monotonic() - host.settings.cli.progress_interval_seconds
-            label = session.state if session else 'connecting'
-            if label == 'idle':
-                label = 'working'
-            host.terminal.progress((f'{label} · {int(time.monotonic() - started)}s · '
-                f"inference queued {scheduler.get('queued_inference', 0)}") if host.settings.cli.show_progress else '')
-        else:
-            started = None
-            host.terminal.progress('')
 
 
 async def interactive(host):
@@ -93,6 +77,9 @@ async def run(args, home, invocation, output=None):
         raise ValueError('--new and --session are mutually exclusive')
     settings = config_for_agent(agent)
     configure_console_logging(settings.cli.console_log_level)
+    if getattr(args, 'sleep', None):
+        from cli.sleep import sleep_command
+        return await sleep_command(args, home, agent, output)
     is_interactive = args.prompt is None and sys.stdin.isatty()
     terminal = Terminal(output, plain=args.plain, theme=args.theme or settings.cli.theme,
         json_output=args.format == 'json', interactive=is_interactive)
@@ -105,24 +92,28 @@ async def run(args, home, invocation, output=None):
         return 0
     monitor = None
     try:
-        await host.resolve_actor(args.user or settings.cli.actor_id, name=args.name,
-            fallback=settings.cli.actor_name if not args.user else None)
-        host.open_session(identifier=args.session, new=args.new)
-        terminal.note(f'{agent} · session {host.info.id} · {host.workspace}')
-        provider, model = args.provider or settings.cli.provider, args.model or settings.cli.model
-        if args.provider and args.provider != settings.cli.provider and not args.model:
-            model = None
-        if model and not provider:
-            raise ValueError('--model requires --provider or a saved cli.provider')
         monitor = asyncio.create_task(progress(host))
-        if provider:
-            terminal.note(f'connecting {provider} / {model or "provider default"}')
-            if args.provider or args.model:
-                await host.choose(provider, model)
+        with terminal.loading_status(is_interactive):
+            with host.activity.operation(), host.activity.phase('loading', 'user'):
+                await host.resolve_actor(args.user or settings.cli.actor_id, name=args.name,
+                    fallback=settings.cli.actor_name if not args.user else None)
+                host.open_session(identifier=args.session, new=args.new)
+            terminal.note(f'{agent} · session {host.info.id} · {host.workspace}')
+            provider, model = args.provider or settings.cli.provider, args.model or settings.cli.model
+            if args.provider and args.provider != settings.cli.provider and not args.model:
+                model = None
+            if model and not provider:
+                raise ValueError('--model requires --provider or a saved cli.provider')
+            if provider:
+                terminal.note(f'connecting {provider} / {model or "provider default"}')
+                with host.activity.operation(), host.activity.phase('loading', 'agent'):
+                    if args.provider or args.model:
+                        await host.choose(provider, model)
+                    else:
+                        await host.connect(provider, model)
             else:
-                await host.connect(provider, model)
-        else:
-            terminal.note('disconnected · /use PROVIDER MODEL · /help')
+                terminal.note('disconnected · /use PROVIDER MODEL · /help')
+        terminal.progress(host.activity.render(width=terminal.console.width))
         for attachment in args.attach:
             await host.attach(attachment)
         if is_interactive:

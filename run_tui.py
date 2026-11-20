@@ -24,7 +24,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.widgets import Footer, Label, TabbedContent, TabPane
 
-from tui import LaunchPage, LogsPage, PromptsPage, MemoryPage, VizPage, ConfigPage, ChatPage
+from tui import LaunchPage, LogsPage, PromptsPage, MemoryPage, VizPage, ConfigPage, ChatPage, SleepPage, BookshelfPage
 from tui.shared import STATE
 
 
@@ -70,6 +70,8 @@ class AgentManagerApp(App):
         Binding("5", "tab_viz", "5:Viz"),
         Binding("6", "tab_config", "6:Config"),
         Binding("7", "tab_chat", "7:Chat"),
+        Binding("8", "tab_sleep", "8:Sleep"),
+        Binding("9", "tab_bookshelf", "9:Books"),
     ]
 
     def __init__(self):
@@ -98,6 +100,10 @@ class AgentManagerApp(App):
                 yield ConfigPage()
             with TabPane("Chat", id="tab-chat"):
                 yield ChatPage()
+            with TabPane("Sleep", id="tab-sleep"):
+                yield SleepPage()
+            with TabPane("Bookshelf", id="tab-bookshelf"):
+                yield BookshelfPage()
         yield Label("", id="console-bar")
         yield Footer()
 
@@ -180,6 +186,12 @@ class AgentManagerApp(App):
 
     def action_tab_chat(self):
         self.query_one(TabbedContent).active = "tab-chat"
+
+    def action_tab_sleep(self):
+        self.query_one(TabbedContent).active = "tab-sleep"
+
+    def action_tab_bookshelf(self):
+        self.query_one(TabbedContent).active = "tab-bookshelf"
 
 
 def main():

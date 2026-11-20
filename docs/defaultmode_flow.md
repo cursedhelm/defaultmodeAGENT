@@ -41,8 +41,7 @@ flowchart TB
 
     subgraph Processing["Term Processing"]
         OT[Find Overlapping Terms]
-        SD[Probabilistic Seed Decay]
-        NTH[Similarity-Graded Neighbour Thinning]
+        NTH[Budgeted Neighbour Thinning]
     end
 
     subgraph Generation["Thought Generation"]
@@ -65,9 +64,7 @@ flowchart TB
     RM -->|no neighbours| SP
     RM --> OT
 
-    OT --> SD
     OT --> NTH
-    SD --> II
     NTH --> II
 
     RM --> MC
@@ -76,7 +73,6 @@ flowchart TB
     NT --> TS
     TS --> MI
 
-    SD --> DC
     NTH --> DC
     DC --> MP
     MP --> CP
@@ -168,28 +164,20 @@ self.memory_index.add_memory(user_id, thought_memory)
 Timestamps inside memories are rewritten to natural-language temporal expressions
 ("earlier this evening", "last week") before entering the prompt.
 
-6. **Probabilistic Seed Decay**
+6. **Budgeted Neighbour Thinning** (`_thin_overlapping_associations`)
 ```python
-# Each posting-list entry for the seed is removed with p = decay_rate.
-# Expected visits to full disconnection ≈ ln(terms) / decay_rate.
-# decay_rate=1.0 reproduces single-visit disconnection; lower values give gradual wear.
-for term in inverted_index:
-    if seed_mid in inverted_index[term] and random.random() < self.decay_rate:
-        inverted_index[term].remove(seed_mid)   # tf-1, never wholesale
+# The seed is NOT worn. Only neighbours' postings on terms shared with the
+# seed (overlapping_terms) are candidates; unique terms stay intact.
+total  = sum(posting_count(term, mid) for each (neighbour, shared term))
+energy = decay_rate * total + carried_remainder      # deterministic, no RNG
+budget = int(energy);  carried_remainder = energy - budget
+# Spend the budget on the densest term-memory associations first
+# (overlap score breaks ties), removing postings one at a time (tf-1 each).
 ```
+`decay_rate` is therefore the fraction of encountered overlap weight spent per
+cycle; fractional spend carries over to later cycles.
 
-7. **Similarity-Graded Neighbour Thinning**
-```python
-# Close neighbours are thinned harder - their gist was just captured in the
-# new thought. Distant neighbours contributed novelty, so their shared terms
-# (the only bridge keeping them reachable) are thinned much more gently.
-p = thin_p_min + (thin_p_max - thin_p_min) * similarity_score
-for term in shared_overlapping_terms:
-    if random.random() < p:
-        inverted_index[term].remove(neighbour_mid)   # tf-1 per term
-```
-
-8. **Memory Management & Cleanup**
+7. **Memory Management & Cleanup**
 ```python
 def _cleanup_disconnected_memories(self):
     # Any memory with zero posting-list entries is evicted
@@ -211,10 +199,9 @@ Different modes adjust multiple hyperparameters simultaneously
 **Conservative Mode (constructor default):**
 - `combination_threshold`: 0.8 (high — strict memory combination)
 - `similarity_threshold`: 0.4 (high — strict relevance filtering)
-- `decay_rate`: 0.15 (low — seeds wear slowly)
+- `decay_rate`: 0.15 (low — little overlap weight spent per cycle)
 - `top_k`: 8 (low — few memories considered)
 - `fuzzy_overlap_threshold` / `fuzzy_search_threshold`: 90 / 95
-- `thin_p_min` / `thin_p_max`: 0.02 / 0.4 (gentle neighbour thinning)
 
 **Homeostatic Mode:**
 - `combination_threshold`: 0.3 (medium)
@@ -222,20 +209,18 @@ Different modes adjust multiple hyperparameters simultaneously
 - `decay_rate`: 0.25 (medium)
 - `top_k`: 16 (medium)
 - `fuzzy_overlap_threshold` / `fuzzy_search_threshold`: 80 / 90
-- `thin_p_min` / `thin_p_max`: 0.05 / 0.6
 
 **Forgetful Mode:**
 - `combination_threshold`: 0.02 (very low — loose memory combination)
 - `similarity_threshold`: 0.2 (low — accepts less relevant memories)
-- `decay_rate`: 0.5 (high — rapid seed wear)
+- `decay_rate`: 0.5 (high — half the overlap weight spent per cycle)
 - `top_k`: 24 (high — considers many memories)
 - `fuzzy_overlap_threshold` / `fuzzy_search_threshold`: 70 / 80
-- `thin_p_min` / `thin_p_max`: 0.1 / 0.8 (aggressive neighbour thinning)
 
 ### Adaptive Feedback Loop
 The system creates a **self-regulating feedback loop**:
 1. **Memory density** → **temperature scaling** → **response creativity**
-2. **Term overlap** → **probabilistic TF decay** → **memory selection bias**
+2. **Term overlap** → **budgeted TF thinning** → **memory selection bias**
 3. **User memory counts** → **selection probability** → **thought generation focus**
 4. **Fuzzy matching** → **index thinning** → **search efficiency**
 5. **Orphaned seeds** → **spike surfacing** → **reconnection through live interaction**
@@ -258,8 +243,8 @@ The network literally grows and shrinks based on interaction patterns, term rela
 ```python
 # Original memory has terms A, B, C, D
 # Related memory has terms A, B, C, E
-# After a few cycles of probabilistic thinning:
-# Original memory keeps A, B, C, D (worn gradually by seed decay)
+# After a few cycles of overlap thinning:
+# Original memory (seed) keeps A, B, C, D (the seed itself is not worn)
 # Related memory tends toward E (shared A, B, C entries thinned away)
 ```
 So when you later search, this memory is now more strongly associated with 'E' rather than the common terms! This creates:
@@ -270,8 +255,7 @@ So when you later search, this memory is now more strongly associated with 'E' r
 2. **TF-Based Association Shifts**
 ```python
 # A memory's influence is its posting-list footprint.
-# Seed decay:      p(entry removed) = decay_rate
-# Neighbour thin:  p(entry removed) = thin_p_min + (thin_p_max - thin_p_min) * similarity
+# Neighbour thin:  postings removed per cycle = int(decay_rate * overlap_weight + remainder)
 ```
 This means:
 - Memories that lose many term entries become less influential and less likely to be reselected as seeds

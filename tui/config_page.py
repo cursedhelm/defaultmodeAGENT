@@ -16,6 +16,7 @@ from agent.bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
     AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
     TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig, SelfConsolidationConfig, VizConfig,
+    SleepConfig,
 )
 
 # (tab_id, display_label, config_class, fields_to_skip)
@@ -37,6 +38,7 @@ SECTIONS: list[tuple[str, str, type, set]] = [
     ("logging", "Logging", LogConfig, set()),
     ("discord", "Discord", DiscordConfig, set()),
     ("api", "Repository", APIConfig, {"discord_token", "github_token", "notion_api_key"}),
+    ("sleep", "Sleep", SleepConfig, set()),
 ]
 
 _SIMPLE = (int, float, str, bool)

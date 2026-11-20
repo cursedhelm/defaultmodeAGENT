@@ -33,6 +33,23 @@ Enter sends; Alt+Enter inserts a line. Multiline paste, command history, Tab com
 
 Terminal logs default to warnings and errors, including logs written by background saver threads. Routine memory/search/save INFO messages stay out of the chat display. Existing SQL activity logging retains its configured behaviour. Progress occupies one updating line beneath the prompt, without appending timing messages to scrollback or reporting background reflection as an idle foreground turn. `/queue` still exposes delivery IDs and scheduler counts.
 
+The shared logger applies this console policy before service construction and to new handlers created afterward. SPIKE engagement loading uses the same logger; the complete engagement list is recorded as a `spike_engagement_loaded` SQL event. Console records follow the active loading display or input prompt, including records emitted by background threads.
+
+The activity bar shows the agent and current user, observed activity, total request time and subsequent human messages queued:
+
+```text
+LOOP · @frase │ Remembering…                    │ 3s elapsed
+LOOP · @frase │ Reading notes.txt… · 2/3        │ 8s elapsed
+LOOP · @frase │ Thinking…                      │ 42s elapsed · 1 message queued
+LOOP · @frase │ Ready
+```
+
+Activities include Loading, Preparing, Reading, Remembering, Compressing, Waiting for model, Thinking, Searching, Updating, Saving and Retrying. Tool actions use familiar subjects such as Updating todos. File position and retry counts appear when known. Elapsed time spans the entire request, including waits, rather than restarting at each stage. Brief phases are smoothed to reduce flicker; narrower terminals prioritize activity and elapsed time.
+
+Foreground work owns the main activity. `/background on` opts into a muted reading/reflecting suffix while otherwise ready; `/background off` restores the quiet default. Paused processing shows `/resume`, missing model selection shows `/use`, failures remain visible until a new action, and cancellation moves through Stopping to Stopped. The bar reflects actual preparation and generation: audio conversion shows Preparing audio; it does not claim transcription. No generation percentage or estimated completion time is supplied.
+
+Presentation cadence and smoothing live in `CLIConfig`: `progress_interval_seconds` (default 0.25), `status_delay_seconds`, `status_minimum_seconds` and `status_completion_seconds`. `/status` includes the current activity. `/progress off` hides the bar.
+
 ```text
 /verbosity WARNING
 /progress off
@@ -66,7 +83,7 @@ Bare sampling fields use the existing `SamplingConfig` validation and update the
 
 Other dotted fields are validated against `BotConfig`, staged, and applied to a recreated runtime after `/config save` and `/reconnect`. For example, reasoning defaults live at `providers.llama_server.options.reasoning.enabled`, and read timeouts at `providers.llama_server.timeouts.read_seconds`. JSON scalars are required (`true`, `null`, numbers, or quoted strings). `/settings` separates staged config from current API sampling. `/config reload` discards staged config; it does not reset a running API client until reconnect. Saving preserves unrelated config sections and rejects an externally changed config file.
 
-The approved engine accommodations are `CLIConfig` in `agent/bot_config.py` and an optional synchronous `on_memories_recalled` callback in `agent/context.py`. It observes the selected full memories after recall/reranking, before prompt formatting applies its existing limits. Retrieval, ranking and prompt budgets stay unchanged. Credentials remain in the application's `.env`; they cannot be edited with `/set`. Provider/model selections are saved under `cli`; sampling and other shared config edits affect the selected profile's other interfaces after their normal reload.
+The approved engine accommodations are `CLIConfig`, the synchronous `on_memories_recalled` callback, and optional progress notifications at existing processing boundaries. The progress events carry activity IDs, safe request context and optional subjects/counts; they observe recall, reading, compression, tool execution and retries. Retrieval, ranking, inference, scheduling and prompt limits retain their existing behaviour. Credentials remain in the application's `.env`; they cannot be edited with `/set`. Provider/model selections are saved under `cli`; sampling and other shared config edits affect the selected profile's other interfaces after their normal reload.
 
 Saved terminal identity, session-directory and presentation defaults take effect on the next invocation. Use `/user`, `/new` or provider/model commands for explicit session changes now.
 

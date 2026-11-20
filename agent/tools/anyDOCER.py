@@ -40,6 +40,7 @@ from typing import TypedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from .chronpression import chronomic_filter
+from interaction_progress import progress_phase
 
 # Optional anydoc import - document ingestion degrades to "none" without it
 try:
@@ -268,6 +269,7 @@ def _sync_compress_all(text: str, compression: float, fuzzy_strength: float) -> 
     return "\n\n".join(c for c in compressed if c)
 
 
+@progress_phase('compressing')
 async def compress_markdown(
     text: str, compression: float = 0.5, fuzzy_strength: float = 1.0
 ) -> tuple[str, bool]:

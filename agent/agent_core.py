@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from bot_config import config
+from interaction_progress import reported_turn, step
 from chunker import clean_response, truncate_middle
 from context import (
     build_conversation_context,
@@ -149,8 +150,8 @@ def _fallback_prompt(kind: str, *, assembled_context: str, filename: str, user_m
 
 
 def _themes_memoized(memory_index, user_id: str, mode: str = "sections") -> str:
-    # Extraction is already cached by index revision; rendered blocks must not
-    # survive that revision or leak between agents sharing a user ID.
+    # Managed runtimes render their last complete global/user snapshot immediately;
+    # extraction and evidence persistence belong to the runtime's background worker.
     return format_themes_for_prompt(memory_index, user_id, mode=mode)
 
 
@@ -210,6 +211,7 @@ def _build_url_context(url_results: list, truncation_len: int):
 # Core processing functions                                           #
 # ------------------------------------------------------------------ #
 
+@reported_turn
 async def process_message(
     msg: NormalizedMessage,
     adapter: PlatformAdapter,
@@ -262,15 +264,15 @@ async def process_message(
             adapter.fetch_history(msg.channel_id, config.conversation.max_history, skip_id=msg.id)
         )
         memory_task = asyncio.create_task(
-            memory_index.search_async(
+            step('remembering', memory_index.search_async(
                 search_query,
                 k=config.persona.memory_capacity,
                 user_id=(user_id if msg.is_dm else None),
-            )
+            ))
         )
         url_tasks = [
             asyncio.create_task(
-                scrape_webpage(url, cache=getattr(runtime, "cache", None), user_id=user_id)
+                step('reading', scrape_webpage(url, cache=getattr(runtime, "cache", None), user_id=user_id), 'web page')
             )
             for url in urls
         ]
@@ -284,9 +286,9 @@ async def process_message(
             history_msgs, reactions_map, _temporal_parser, config.conversation.truncation_length
         )
 
-        relevant_memories = await rerank_if_enabled(
+        relevant_memories = await step('remembering', rerank_if_enabled(
             runtime, candidate_memories, search_query, logger=runtime.logger
-        )
+        ))
 
         assembled_context = adapter.format_context_header(msg)
         assembled_context += build_memory_context(
@@ -359,7 +361,7 @@ async def process_message(
                     response=response_content,
                 )
 
-            await memory_index.add_memory_async(user_id, memory_text)
+            await step('updating', memory_index.add_memory_async(user_id, memory_text), 'memory')
 
             _spawn_reflection(runtime,
                 generate_and_save_thought(
@@ -408,6 +410,7 @@ async def process_message(
         })
 
 
+@reported_turn
 async def process_files(
     msg: NormalizedMessage,
     adapter: PlatformAdapter,
@@ -460,7 +463,7 @@ async def process_files(
     )
     url_tasks = [
         asyncio.create_task(
-            scrape_webpage(url, cache=getattr(runtime, "cache", None), user_id=user_id)
+            step('reading', scrape_webpage(url, cache=getattr(runtime, "cache", None), user_id=user_id), 'web page')
         )
         for url in urls
     ]
@@ -481,7 +484,7 @@ async def process_files(
     try:
         cache = getattr(runtime, "cache", None)
 
-        for att in attachments:
+        for attachment_number, att in enumerate(attachments, 1):
             ext = os.path.splitext(att.filename.lower())[1]
             is_potentially_image = (
                 att.content_type
@@ -585,7 +588,8 @@ async def process_files(
                         continue
                 elif is_potentially_document:
                     try:
-                        doc = await decode_bytes(await att.read(), att.filename)
+                        doc = await step('reading', decode_bytes(await att.read(), att.filename), att.filename,
+                            current=attachment_number, total=len(attachments))
                         if doc["content_type"] == "none":
                             await adapter.send(
                                 msg.channel_id,
@@ -605,7 +609,8 @@ async def process_files(
                         continue
                 elif is_potentially_text:
                     try:
-                        content = (await att.read()).decode("utf-8")
+                        content = (await step('reading', att.read(), att.filename,
+                            current=attachment_number, total=len(attachments))).decode("utf-8")
                         content = await prepare_attachment_text(
                             content,
                             target_chars=config.files.chronpress_target_chars,
@@ -645,12 +650,12 @@ async def process_files(
             elif processed_as_audio and data_to_save and cache:
                 src_path, _ = cache.create_temp_file(user_id=user_id, prefix="audio_src_", suffix=ext, content=data_to_save)
                 media_source_paths.append(src_path)
-                out_path = await _compress_audio(src_path, cache, user_id, att.filename)
+                out_path = await step('preparing', _compress_audio(src_path, cache, user_id, att.filename), 'audio')
                 audio_files.append(att.filename); audio_paths.append(out_path); has_audio = True
             elif processed_as_video and data_to_save and cache:
                 src_path, _ = cache.create_temp_file(user_id=user_id, prefix="video_src_", suffix=ext, content=data_to_save)
                 media_source_paths.append(src_path)
-                frames = await _compress_video(src_path, cache, user_id, att.filename)
+                frames = await step('preparing', _compress_video(src_path, cache, user_id, att.filename), 'video')
                 video_files.append(att.filename); video_frame_paths.extend(frames); has_video = True
 
         history_result = await history_task
@@ -832,7 +837,7 @@ async def process_files(
                 response=response_content,
             )
 
-            await memory_index.add_memory_async(user_id, memory_text)
+            await step('updating', memory_index.add_memory_async(user_id, memory_text), 'memory')
 
             file_context = ""
             if text_contents:

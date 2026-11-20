@@ -40,6 +40,7 @@ requests==2.34.2
 # TUI launcher
 textual==8.2.8
 rich==15.0.0
+markdown-it-py==4.2.0
 
 # Interactive CLI (async input, multiline editing and completion)
 prompt_toolkit==3.0.53

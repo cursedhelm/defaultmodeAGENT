@@ -35,7 +35,7 @@ from dmn.defaultmode import DMNProcessor
 from tools.bookshelf.reading import ReadingProcessor
 from temporality import TemporalParser
 # Discord Format Handling
-from dmn.attention import check_attention_triggers_fuzzy, warm_theme_cache, snapshot_theme_cache
+from dmn.attention import check_attention_triggers_fuzzy, snapshot_theme_cache
 from dmn.viz_live import VizLiveServer, make_live_payload
 # Action generation
 from dmn.spike import SpikeProcessor
@@ -354,6 +354,8 @@ def setup_bot(prompt_path=None, bot_id=None):
 
     original_close = bot.close
     async def _close_interactions():
+        if getattr(bot, 'theme_worker', None):
+            await bot.theme_worker.stop()
         for name in ('dmn_processor', 'reading_processor'):
             processor = getattr(bot, name, None)
             if processor:
@@ -367,6 +369,10 @@ def setup_bot(prompt_path=None, bot_id=None):
     @bot.event
     async def on_ready():
         bot.logger.info(f'Logged in as {bot.user.name} (ID: {bot.user.id})')
+        from themer.background import start_theme_worker
+        start_theme_worker(bot, memory_index)
+        from api_client import warm_local_models
+        bot.track_task(bot.loop.create_task(warm_local_models()))
 
         # Wire AgentRuntime identity properties now that user is known
         bot.agent_id = str(bot.user.id)
@@ -385,13 +391,6 @@ def setup_bot(prompt_path=None, bot_id=None):
             bot.reading_processor.logger = bot.logger
             bot.track_task(bot.loop.create_task(bot.reading_processor.start()))
             bot.logger.info('READER processor starting')
-
-        # Restore validated persisted themes, or warm missing/changed evidence,
-        # off the request path before the first user's context needs it.
-        async def _warm_themes():
-            count = await asyncio.to_thread(warm_theme_cache, memory_index)
-            bot.logger.info(f"Theme cache warmed: {count} themes")
-        bot.track_task(bot.loop.create_task(_warm_themes()))
 
         if config.discord.sync_slash_commands and not bot._slash_commands_synced:
             try:
