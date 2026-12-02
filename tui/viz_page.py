@@ -1,6 +1,6 @@
 """Visualization page for the Agent Manager TUI."""
 
-from typing import Optional, List, Tuple
+from typing import Dict, Optional, List, Tuple
 from collections import defaultdict
 import numpy as np
 
@@ -14,13 +14,8 @@ from textual.worker import get_current_worker
 
 from rich.text import Text as RichText
 
-from tui.shared import (
-    STATE, VizNode, get_bot_caches,
-    reduce_dimensions_sparse,
-    save_viz_cache, load_viz_cache,
-    _draw_line,
-)
-from tui.viz_graph import VizGraph, live_bot_names, resolve_graph, save_graph_cache
+from tui.shared import STATE, VizNode, get_bot_caches, _route_edges
+from tui.viz_graph import VizGraph, live_bot_names, project, resolve_graph, save_graph_cache
 
 
 def _select_is_blank(value) -> bool:
@@ -64,6 +59,9 @@ class VizPage(Vertical):
         self.method: str = "pca"
         self.selected_idx: int = -1
         self.connections: List[int] = []
+        # mid -> cosine score for the current connections; edges below half
+        # the strongest score are drawn dashed.
+        self._connection_scores: Dict[int, float] = {}
         self.zoom: float = 1.0
         self.extended_neighbors: bool = False
         self.show_context: bool = False
@@ -370,41 +368,16 @@ class VizPage(Vertical):
     ) -> None:
         """Background thread: load or build only the 2-D projection."""
         worker = get_current_worker()
-        memory_ids = list(map(int, graph.memory_ids.tolist()))
-
-        # ── cache hit ─────────────────────────────────────────────────────────
-        cached = (
-            None if force_rebuild
-            else load_viz_cache(
-                bot_name, method, memory_ids, source_key=graph.source_key
-            )
+        projection = project(
+            graph, method, rebuild=force_rebuild, cancelled=lambda: worker.is_cancelled,
+            on_reduce=lambda: self.app.call_from_thread(
+                self._set_status, f"[yellow]reducing dimensions ({method})…[/yellow]"),
         )
-        if cached is not None:
-            coords, raw_mags = cached
-            self.app.call_from_thread(
-                self._finish_viz, method, graph, coords, raw_mags, True, bot_name,
-            )
+        if projection is None:
             return
-
-        # ── dimensionality reduction ──────────────────────────────────────────
         self.app.call_from_thread(
-            self._set_status,
-            f"[yellow]reducing dimensions ({method})…[/yellow]",
-        )
-        if worker.is_cancelled:
-            return
-
-        coords = reduce_dimensions_sparse(graph.sparse, method)
-        raw_mags = graph.raw_magnitudes
-
-        # ── persist to disk ───────────────────────────────────────────────────
-        save_viz_cache(
-            bot_name, method, memory_ids, coords, raw_mags,
-            source_key=graph.source_key,
-        )
-
-        self.app.call_from_thread(
-            self._finish_viz, method, graph, coords, raw_mags, False, bot_name,
+            self._finish_viz, method, graph, projection.coords, projection.raw_magnitudes,
+            projection.cached, bot_name,
         )
 
     def _finish_viz(
@@ -658,16 +631,17 @@ class VizPage(Vertical):
         # last so neither can disappear beneath colliding ordinary nodes.
         if self.selected_idx >= 0 and self.connections:
             sel = self.nodes[self.selected_idx]
+            top_score = max(self._connection_scores.values(), default=0.0)
+            targets = []
             for conn_mid in self.connections:
                 idx = self._mid_to_node_idx.get(conn_mid, -1)
                 if idx >= 0:
                     node = self.nodes[idx]
-                    if (
-                        0 <= sel.grid_x < grid_w and 0 <= sel.grid_y < grid_h
-                        and 0 <= node.grid_x < grid_w and 0 <= node.grid_y < grid_h
-                    ):
-                        _draw_line(grid, sel.grid_x, sel.grid_y,
-                                   node.grid_x, node.grid_y, grid_w, grid_h)
+                    if 0 <= node.grid_x < grid_w and 0 <= node.grid_y < grid_h:
+                        weak = self._connection_scores.get(conn_mid, top_score) < top_score * 0.5
+                        targets.append((node.grid_x, node.grid_y, weak))
+            if targets and 0 <= sel.grid_x < grid_w and 0 <= sel.grid_y < grid_h:
+                _route_edges(grid, (sel.grid_x, sel.grid_y), targets, grid_w, grid_h)
 
         for conn_mid in self.connections:
             idx = self._mid_to_node_idx.get(conn_mid, -1)
@@ -692,7 +666,7 @@ class VizPage(Vertical):
         )
         stack_tag = f" cell:{stack_pos}/{len(stack)}" if len(stack) > 1 else ""
         legend = (
-            f"◆hi ●mid ○lo ◇theme ◈theme-stack ▓dense █mass | ◉sel ◎conn | "
+            f"◆hi ●mid ○lo ◇theme ◈theme-stack ▓dense █mass | ◉sel ◎conn ─strong ┄weak | "
             f"z:{self.zoom:.1f} v:{visible_count}/{len(self._scope_node_indices)} "
             f"overlap:{collisions}{stack_tag}{ext} | WASD nav brackets:stack NP links"
         )
@@ -912,6 +886,7 @@ class VizPage(Vertical):
             )
         connections = self._conn_cache[cache_key]
         self.connections = [c[0] for c in connections]
+        self._connection_scores = {c[0]: c[1] for c in connections}
         self._render_canvas()
 
         stack = self._selected_cell_stack()

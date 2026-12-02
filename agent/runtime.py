@@ -99,6 +99,10 @@ class AgentRuntime(Protocol):
 
     def update_api_top_p(self, top_p: float) -> None: ...
 
+    def update_api_thinking(self, value: Any) -> Any:
+        """Apply default, none, a level or a token budget; return the resulting ReasoningConfig."""
+        ...
+
     def build_tools_for_message(self, msg: Any) -> Any:
         """Return a request-bound tool bundle for a direct foreground turn."""
         ...

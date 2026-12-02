@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
-from tokenizer import count_tokens, decode_tokens, encode_text
+# Chunk boundaries are stored, so they must not depend on which agent ingests the book.
+from tokenizer import decode_tokens, encode_text, estimate_tokens as count_tokens
 from tools.anyDOCER import ANYDOC_AVAILABLE, anydoc
 
 from .models import BookAsset, BookChunk

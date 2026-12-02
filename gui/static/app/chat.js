@@ -19,6 +19,8 @@ export async function mount(root,ctx){
   const status=el('span',{class:'small muted'}),newMessages=button('Latest',async()=>{follow=true;await load();});
   const commandPicker=select([{id:'',label:'Command'},...ctx.boot.commands.map(value=>({id:value,label:'/'+value}))]);commandPicker.onchange=()=>{composer.value='/'+commandPicker.value+' ';composer.focus();commandPicker.value='';};
   const intensity=input('70',{type:'number',min:0,max:100,'aria-label':'Persona intensity'});
+  const thinking=select(['default','none','minimal','low','medium','high','max'].map(v=>({id:v,label:'think '+v})),'default');thinking.setAttribute('aria-label','Thinking level');
+  const thinkTokens=input('',{type:'number',min:1,placeholder:'tokens','aria-label':'Thinking token budget'});
   root.append(heading('Chat',ctx.agent),toolbar(actor,button('Older',older),newMessages,button('Stop room',()=>api(`/api/rooms/${encodeURIComponent(roomId)}/stop`,{method:'POST'})),status));
   const left=el('aside',{class:'chat-column'},rooms,field('New room',roomName),roomKind,button('Create room',async()=>{const room=await api('/api/rooms',{method:'POST',body:{name:roomName.value,kind:roomKind.value}});roomId=room.id;rows=[];await joinActor();await refreshRooms();await load();}),
     el('details',{},el('summary',{},'Persona'),el('div',{class:'stack'},newId,newName,button('Use persona',async()=>{const person=await api('/api/personas',{method:'POST',body:{id:newId.value,name:newName.value}});
@@ -48,7 +50,8 @@ export async function mount(root,ctx){
         button('Disconnect',async()=>{await operation(await api(`/api/agents/${encodeURIComponent(member.profile)}/disconnect`,{method:'POST'}));await load();})):null,
       state?toolbar(button(state.dmn?'DMN stop':'DMN start',()=>command(member.handle,'dmn '+(state.dmn?'stop':'start'))),button(state.reader?'Reader stop':'Reader start',()=>command(member.handle,'reader '+(state.reader?'stop':'start')))):null,
       state?toolbar(button(state.processing?'Pause':'Resume',()=>command(member.handle,state.processing?'kill':'resume')),button('Attention',()=>command(member.handle,'attention status'))):null,
-      state&&member.profile===ctx.agent?toolbar(intensity,button('Set',()=>command(member.handle,'persona '+intensity.value))):null); }));
+      state&&member.profile===ctx.agent?toolbar(intensity,button('Set',()=>command(member.handle,'persona '+intensity.value))):null,
+      state&&member.profile===ctx.agent?toolbar(thinking,thinkTokens,button('Think',()=>command(member.handle,'think '+(thinkTokens.value.trim()||thinking.value)))):null); }));
     const active=Object.values(data.runtimes);status.textContent=active.length?active.map(state=>`${state.state}${state.queue?.queued_inference?' · '+state.queue.queued_inference+' queued':''}`).join(' / '):'No connected agents';
     commands.replaceChildren(...[...data.commands].reverse().map(result=>el('div',{class:'line'},el('div',{class:'small muted'},result.command),el('pre',{},result.content))));commands.classList.toggle('hidden',!data.commands.length);
   }

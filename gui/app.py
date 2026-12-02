@@ -45,10 +45,7 @@ def create_app(paths=None):
         async def watch():
             while True:
                 await asyncio.sleep(5)
-                for agent, process in list(manager.processes.items()):
-                    if process['running'] and not process['owned']:
-                        process['running'] = await asyncio.to_thread(shared.check_pid_running, process['pid'])
-                await manager.scan_processes()
+                await manager.scan_processes()  # Detected processes are watched by the instance manager.
                 manager.events.emit('status')
                 # READER commits happen in the agent process; a db/WAL change is the signal.
                 for agent, signature in (await asyncio.to_thread(shelf_signatures)).items():
@@ -121,6 +118,12 @@ def create_app(paths=None):
     async def index():
         return FileResponse(STATIC / 'index.html')
 
+    @app.get('/theme.css')
+    async def theme_css():
+        # The same Pydantic palettes as the TUI (tui/theme.py), so both surfaces share one theme.
+        from tui.theme import web_css
+        return Response(web_css(), media_type='text/css')
+
     @app.get('/api/bootstrap')
     async def bootstrap():
         from agent_commands import COMMANDS
@@ -152,7 +155,7 @@ def create_app(paths=None):
     @app.get('/api/agents/{agent}/process-output')
     async def process_output(agent: str):
         manager().editors.agent(agent)
-        return {'lines': list(manager().outputs.get(agent, []))}
+        return {'lines': manager().process_output(agent)}
 
     @app.post('/api/agents/{agent}/launch', status_code=202)
     async def launch(agent: str, body: LaunchRequest):
@@ -167,7 +170,8 @@ def create_app(paths=None):
     @app.post('/api/stop-all', status_code=202)
     async def stop_all():
         async def stop():
-            return await asyncio.gather(*(manager().stop_process(agent) for agent in list(manager().processes)))
+            await manager().instances.stop_all()
+            return [manager().runtime(agent) for agent in list(manager().instances.state.instances)]
         return manager().operation('Stop all processes', stop)
 
     @app.post('/api/agents/{agent}/connect', status_code=202)

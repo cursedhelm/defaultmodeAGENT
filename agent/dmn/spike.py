@@ -1001,7 +1001,8 @@ class SpikeProcessor:
 
         # Rerank memories using shared hippocampus logic
         relevant_memories = await rerank_if_enabled(
-            self.bot, candidate_memories, search_key, logger=self.logger
+            self.bot, candidate_memories, search_key, logger=self.logger,
+            memory_index=self.memory_index,
         )
         event.memories = relevant_memories
 

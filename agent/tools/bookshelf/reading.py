@@ -231,7 +231,8 @@ class ReadingProcessor:
             chunk.text, k=self.config.memory_candidates, user_id=owner
         )
         memories = await rerank_if_enabled(
-            self.runtime, memories, chunk.text, logger=self.logger
+            self.runtime, memories, chunk.text, logger=self.logger,
+            memory_index=self.memory_index,
         )
         memories = memories[:self.config.memory_limit]
         memory_context = build_memory_context(

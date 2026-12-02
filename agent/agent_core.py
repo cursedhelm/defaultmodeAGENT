@@ -287,7 +287,8 @@ async def process_message(
         )
 
         relevant_memories = await step('remembering', rerank_if_enabled(
-            runtime, candidate_memories, search_query, logger=runtime.logger
+            runtime, candidate_memories, search_query, logger=runtime.logger,
+            memory_index=memory_index,
         ))
 
         assembled_context = adapter.format_context_header(msg)

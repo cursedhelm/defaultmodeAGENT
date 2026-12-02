@@ -19,13 +19,15 @@ for _logger_name in (
 # Prevent any future basicConfig from adding a StreamHandler
 logging.getLogger().addHandler(logging.NullHandler())
 
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
-from textual.widgets import Footer, Label, TabbedContent, TabPane
+from pydantic import BaseModel
+from textual.widgets import Footer, Input, Label, TabbedContent, TabPane, TextArea
 
 from tui import LaunchPage, LogsPage, PromptsPage, MemoryPage, VizPage, ConfigPage, ChatPage, SleepPage, BookshelfPage
 from tui.shared import STATE
+from tui.theme import ThemedApp, ThemeToggle
 
 
 class _TextRedirector(io.TextIOBase):
@@ -58,20 +60,37 @@ class _TextRedirector(io.TextIOBase):
         return getattr(self._original, "encoding", "utf-8")
 
 
-class AgentManagerApp(App):
+class TabSpec(BaseModel):
+    """One tab: its key, pane id, title and page. Bindings and panes are generated from TABS."""
+    key: str
+    pane: str
+    title: str
+    page: str  # Attribute name exported by the tui package.
+
+
+TABS = [
+    TabSpec(key="1", pane="tab-launch", title="Launch", page="LaunchPage"),
+    TabSpec(key="2", pane="tab-logs", title="Logs", page="LogsPage"),
+    TabSpec(key="3", pane="tab-prompts", title="Prompts", page="PromptsPage"),
+    TabSpec(key="4", pane="tab-memory", title="Memory", page="MemoryPage"),
+    TabSpec(key="5", pane="tab-viz", title="Viz", page="VizPage"),
+    TabSpec(key="6", pane="tab-config", title="Config", page="ConfigPage"),
+    TabSpec(key="7", pane="tab-chat", title="Chat", page="ChatPage"),
+    TabSpec(key="8", pane="tab-sleep", title="Sleep", page="SleepPage"),
+    TabSpec(key="9", pane="tab-bookshelf", title="Bookshelf", page="BookshelfPage"),
+]
+
+
+class AgentManagerApp(ThemedApp):
     TITLE = "defaultMODE Manager"
     CSS_PATH = "tui/run_bot.css"
     BINDINGS = [
         Binding("q", "quit", "Quit"),
-        Binding("1", "tab_launch", "1:Launch"),
-        Binding("2", "tab_logs", "2:Logs"),
-        Binding("3", "tab_prompts", "3:Prompts"),
-        Binding("4", "tab_memory", "4:Memory"),
-        Binding("5", "tab_viz", "5:Viz"),
-        Binding("6", "tab_config", "6:Config"),
-        Binding("7", "tab_chat", "7:Chat"),
-        Binding("8", "tab_sleep", "8:Sleep"),
-        Binding("9", "tab_bookshelf", "9:Books"),
+        # Leave a text field; the number keys are typed into text fields.
+        Binding("escape", "leave_field", "Esc:leave field", show=False),
+        Binding("ctrl+t", "toggle_theme", "theme", show=False),  # Shown as the top-right glyph.
+        # Priority so a focused dropdown's type-to-search cannot swallow tab keys.
+        *[Binding(tab.key, f"tab('{tab.pane}')", f"{tab.key}:{tab.title}", priority=True) for tab in TABS],
     ]
 
     def __init__(self):
@@ -80,32 +99,19 @@ class AgentManagerApp(App):
         self._original_stderr = sys.stderr
 
     def compose(self) -> ComposeResult:
+        import tui
         yield Horizontal(
             Label("[dim]no synth selected[/dim]", id="status-config"),
             Label("", id="status-indicator"),
+            ThemeToggle(id="theme-toggle"),
             id="status-bar",
         )
         with TabbedContent():
-            with TabPane("Launch", id="tab-launch"):
-                yield LaunchPage()
-            with TabPane("Logs", id="tab-logs"):
-                yield LogsPage()
-            with TabPane("Prompts", id="tab-prompts"):
-                yield PromptsPage()
-            with TabPane("Memory", id="tab-memory"):
-                yield MemoryPage()
-            with TabPane("Viz", id="tab-viz"):
-                yield VizPage()
-            with TabPane("Config", id="tab-config"):
-                yield ConfigPage()
-            with TabPane("Chat", id="tab-chat"):
-                yield ChatPage()
-            with TabPane("Sleep", id="tab-sleep"):
-                yield SleepPage()
-            with TabPane("Bookshelf", id="tab-bookshelf"):
-                yield BookshelfPage()
+            for tab in TABS:
+                with TabPane(tab.title, id=tab.pane):
+                    yield getattr(tui, tab.page)()
         yield Label("", id="console-bar")
-        yield Footer()
+        yield Footer(show_command_palette=False)  # ctrl+p still opens it.
 
     def on_mount(self):
         sys.stdout = _TextRedirector(self, self._original_stdout)
@@ -141,57 +147,26 @@ class AgentManagerApp(App):
         # Restore streams before exit
         sys.stdout = self._original_stdout
         sys.stderr = self._original_stderr
-        for bot_name, instance in list(STATE.instances.items()):
-            if instance.running:
-                instance.running = False
-                try:
-                    if instance.process and instance.process.returncode is None:
-                        pid = instance.process.pid
-                        if sys.platform == "win32":
-                            import signal
-                            os.kill(pid, signal.CTRL_BREAK_EVENT)
-                        else:
-                            import signal
-                            os.killpg(os.getpgid(pid), signal.SIGINT)
-                        try:
-                            await asyncio.wait_for(instance.process.wait(), timeout=2)
-                        except asyncio.TimeoutError:
-                            if sys.platform == "win32":
-                                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=2)
-                            else:
-                                instance.process.kill()
-                except Exception:
-                    pass
+        from tui.instances import MANAGER
+        await MANAGER.stop_all(owned_only=True)  # Leave bots this session did not start running.
         for page in self.query(LaunchPage):
             await page.shutdown_embedding()
         self.exit()
 
-    def action_tab_launch(self):
-        self.query_one(TabbedContent).active = "tab-launch"
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        # A number typed into a text field is text, not a tab switch.
+        if action == "tab" and isinstance(self.focused, (Input, TextArea)):
+            return False
+        return True
 
-    def action_tab_logs(self):
-        self.query_one(TabbedContent).active = "tab-logs"
+    def action_leave_field(self):
+        self.set_focus(None)
 
-    def action_tab_prompts(self):
-        self.query_one(TabbedContent).active = "tab-prompts"
-
-    def action_tab_memory(self):
-        self.query_one(TabbedContent).active = "tab-memory"
-
-    def action_tab_viz(self):
-        self.query_one(TabbedContent).active = "tab-viz"
-
-    def action_tab_config(self):
-        self.query_one(TabbedContent).active = "tab-config"
-
-    def action_tab_chat(self):
-        self.query_one(TabbedContent).active = "tab-chat"
-
-    def action_tab_sleep(self):
-        self.query_one(TabbedContent).active = "tab-sleep"
-
-    def action_tab_bookshelf(self):
-        self.query_one(TabbedContent).active = "tab-bookshelf"
+    def action_tab(self, pane: str):
+        # Clear focus first: a focused widget left in the hidden pane would hand focus to a
+        # sibling there, and TabbedContent brings the pane holding focus back to the front.
+        self.set_focus(None)
+        self.query_one(TabbedContent).active = pane
 
 
 def main():

@@ -8,20 +8,11 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, Input, Button, TextArea, Select, Static
 
 from tui.shared import PATHS, config
+from tui.widgets import RunningAgents
 
 
 class LogsPage(Vertical):
     PAGE_SIZE = 25
-    DEFAULT_CSS = """
-    LogsPage #log-controls { height: 3; }
-    LogsPage #log-controls Select { width: 1fr; }
-    LogsPage #log-controls Input { width: 2fr; }
-    LogsPage #log-controls Button { width: 10; min-width: 8; }
-    LogsPage #log-status-bar { height: 1; }
-    LogsPage #log-viewer { height: 2fr; }
-    LogsPage #log-detail-controls { height: 3; }
-    LogsPage #log-details { height: 1fr; }
-    """
     REFRESH_INTERVALS = [("Off", 0), ("5s", 5), ("10s", 10), ("30s", 30)]
 
     def __init__(self, *a, **k):
@@ -34,24 +25,25 @@ class LogsPage(Vertical):
         self.auto_refresh_timer = None
 
     def compose(self) -> ComposeResult:
-        yield Horizontal(
-            Select([], id="log-bot-select", prompt="select bot"),
-            Select([("All events", "all"), ("Runtime events", "bot"), ("API calls", "api")],
-                   id="log-source", value="all", allow_blank=False),
-            Input(placeholder="search event metadata", id="log-search"),
-            Select(self.REFRESH_INTERVALS, id="log-refresh-interval", value=config.tui.log_refresh_seconds),
-            Button("Refresh", id="log-refresh-btn"),
-            Button("Older", id="log-older-btn"),
-            id="log-controls",
-        )
-        yield Horizontal(
-            Label("", id="log-status"),
-            id="log-status-bar",
-        )
-        yield TextArea(id="log-viewer", read_only=True, soft_wrap=True)
-        yield Horizontal(Input(placeholder="event number", id="log-event-number"),
-                         Button("Details", id="log-details-btn"), id="log-detail-controls")
-        yield TextArea(id="log-details", read_only=True, soft_wrap=True)
+        # Events for one agent on the left (2/3); every launched agent's ticker on the right (1/3).
+        with Horizontal(id="log-root"):
+            with Vertical(id="log-main"):
+                yield Horizontal(
+                    Select([], id="log-bot-select", prompt="select bot"),
+                    Select([("All events", "all"), ("Runtime events", "bot"), ("API calls", "api")],
+                           id="log-source", value="all", allow_blank=False),
+                    Input(placeholder="search event metadata", id="log-search"),
+                    Select(self.REFRESH_INTERVALS, id="log-refresh-interval", value=config.tui.log_refresh_seconds),
+                    Button("Refresh", id="log-refresh-btn"),
+                    Button("Older", id="log-older-btn"),
+                    id="log-controls",
+                )
+                yield Horizontal(Label("", id="log-status"), id="log-status-bar")
+                yield TextArea(id="log-viewer", read_only=True, soft_wrap=True)
+                yield Horizontal(Input(placeholder="event number", id="log-event-number"),
+                                 Button("Details", id="log-details-btn"), id="log-detail-controls")
+                yield TextArea(id="log-details", read_only=True, soft_wrap=True)
+            yield RunningAgents(id="log-running")
 
     def on_mount(self):
         self._refresh_bot_list()

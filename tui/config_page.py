@@ -8,11 +8,13 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.widgets import Label, Select, Button, Input, Switch, TabbedContent, TabPane
 
-from tui.shared import PATHS, discover_bots
+from rich.text import Text
 
-#import sys
-#sys.path.insert(0, str(PATHS.root / "agent"))
-from agent.bot_config import (
+from tui.shared import PATHS, discover_bots
+from config_edits import AgentOverrides
+
+# Same module object as every other surface (tui.shared puts agent/ on the path).
+from bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
     AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
     TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig, SelfConsolidationConfig, VizConfig,
@@ -71,23 +73,19 @@ def _simple_fields(config_class: type) -> list[tuple[str, type, Any, str]]:
 # ---------------------------------------------------------------------------
 
 def load_overrides(bot_name: str) -> dict:
-    p = PATHS.cache_dir / bot_name / "config_overrides.json"
-    if not p.exists():
-        return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+        return AgentOverrides(bot_name, PATHS.cache_dir).read()
+    except (OSError, ValueError):
         return {}
 
 
-def save_overrides(bot_name: str, overrides: dict) -> bool:
-    p = PATHS.cache_dir / bot_name / "config_overrides.json"
+def save_overrides(bot_name: str, overrides: dict) -> str | None:
+    """Validated write through the shared overrides store; returns an error message or None."""
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
-        return True
-    except Exception:
-        return False
+        AgentOverrides(bot_name, PATHS.cache_dir).replace(overrides)
+        return None
+    except Exception as exc:
+        return str(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +255,8 @@ class ConfigPage(Vertical):
             self.query_one("#cfg-status", Label).update("[bold red]select a bot first[/bold red]")
             return
         overrides = self._collect_overrides()
-        if save_overrides(self._bot, overrides):
+        error = save_overrides(self._bot, overrides)
+        if error is None:
             self._overrides = overrides
             count = sum(len(v) for v in overrides.values())
             msg = (
@@ -267,13 +266,13 @@ class ConfigPage(Vertical):
             self.query_one("#cfg-status", Label).update(msg)
             self._populate_all_sections()  # refresh override highlighting
         else:
-            self.query_one("#cfg-status", Label).update("[bold red]save failed[/bold red]")
+            self.query_one("#cfg-status", Label).update(Text(f"save failed: {error}"))
 
     @on(Button.Pressed, "#cfg-clear-btn")
     def on_clear(self):
         if not self._bot:
             return
-        if save_overrides(self._bot, {}):
+        if save_overrides(self._bot, {}) is None:
             self._overrides = {}
             self._populate_all_sections()
             self.query_one("#cfg-status", Label).update("[dim]overrides cleared[/dim]")

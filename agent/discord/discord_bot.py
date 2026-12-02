@@ -371,8 +371,6 @@ def setup_bot(prompt_path=None, bot_id=None):
         bot.logger.info(f'Logged in as {bot.user.name} (ID: {bot.user.id})')
         from themer.background import start_theme_worker
         start_theme_worker(bot, memory_index)
-        from api_client import warm_local_models
-        bot.track_task(bot.loop.create_task(warm_local_models()))
 
         # Wire AgentRuntime identity properties now that user is known
         bot.agent_id = str(bot.user.id)
@@ -471,6 +469,20 @@ def setup_bot(prompt_path=None, bot_id=None):
     @app_commands.rename(intensity='intensity')
     async def persona_slash(interaction: discord.Interaction, intensity: app_commands.Range[int, 0, 100]=None):
         await _dispatch_interaction(interaction, 'persona', str(intensity) if intensity is not None else '')
+
+    @bot.command(name='think')
+    @commands.check(lambda ctx: config.discord.has_command_permission('think', ctx))
+    async def set_thinking(ctx, amount: str=None):
+        await _dispatch_ctx(ctx, 'think', amount or '')
+
+    @bot.tree.command(name='think', description='Set or view how much the model thinks before replying.')
+    @app_commands.describe(level='default, none or a level', tokens='Token budget; overrides level')
+    @app_commands.choices(level=[app_commands.Choice(name=value, value=value)
+                                 for value in ('default', 'none', 'minimal', 'low', 'medium', 'high', 'max')])
+    async def think_slash(interaction: discord.Interaction, level: app_commands.Choice[str]=None,
+                          tokens: app_commands.Range[int, 1, 200000]=None):
+        amount = str(tokens) if tokens is not None else (level.value if level else '')
+        await _dispatch_interaction(interaction, 'think', amount)
 
     @bot.command(name='attention')
     @commands.check(lambda ctx: config.discord.has_command_permission('attention', ctx))
@@ -683,6 +695,7 @@ if __name__ == "__main__":
     bot.call_api = _call_api
     bot.update_api_temperature = private_api.update_api_temperature
     bot.update_api_top_p = private_api.update_api_top_p
+    bot.update_api_thinking = private_api.update_api_thinking
     if config.todo.enabled:
         bot.todo_service = create_todo_service(
             config.todo, private_api.get_embeddings, bot.logger, embedding_config=config.embedding

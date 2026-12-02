@@ -47,8 +47,6 @@ notes.md
 
 .venv/
 
-# Configuration source regression tests
-tests/
 
 # docslop
 docs/docslop/

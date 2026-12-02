@@ -1,6 +1,8 @@
 """One profile and passage contract for all embedding consumers.
 
-Offsets always refer to untouched parent text. Only complete sets are returned.
+Offsets always refer to untouched parent text. Sets are complete unless the
+caller opts into `trim`, which keeps each source's leading passages to fit the
+work budget. Requests go straight to the server, which queues them itself.
 The provider transport retains its separate single-vector compatibility API.
 """
 from __future__ import annotations
@@ -11,9 +13,7 @@ import json
 import math
 import os
 import threading
-import time
 from collections import OrderedDict
-from pathlib import Path
 from typing import Literal, TypedDict, NotRequired
 
 import httpx
@@ -23,16 +23,15 @@ from bot_config import EmbeddingConfig, config
 from embedder.embedding_preparation import (NativeCounter, embedding_prefix, embedding_model_limit,
                                    EmbeddingCapacityError, EMBEDDING_PREPARATION_VERSION)
 from embedder.embedding_passages import split_passages, PASSAGE_VERSION
-from runtime_lease import RuntimeLease
-from tokenizer import count_tokens
+from tokenizer import counter_for, estimate_tokens
 
 
 class EmbeddingRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     texts: list[str]
     task: Literal['document', 'query', 'similarity'] = 'document'
-    priority: Literal[0, 1] = 0
     max_passages: int | None = Field(default=None, ge=1)
+    trim: bool = False
 
 
 class EmbeddingPassage(TypedDict):
@@ -86,7 +85,7 @@ def _plan(texts, profile, task):
     if key:
         headers['Authorization'] = 'Bearer ' + key
     with httpx.Client(timeout=15, headers=headers, trust_env=False) as client:
-        counter, budget, hint = count_tokens, profile.max_embed_tokens, profile.model
+        counter, budget, hint = None, profile.max_embed_tokens, profile.model
         if profile.provider == 'llama-server':
             base = profile.api_base.rstrip('/')
             base = base[:-3] if base.endswith('/v1') else base
@@ -101,6 +100,8 @@ def _plan(texts, profile, task):
                     budget = min(budget, context)
             except (httpx.HTTPError, ValueError, TypeError):
                 pass
+        if counter is None:
+            counter = counter_for(profile.provider, profile.model, profile.api_base)
         budget = min(budget, embedding_model_limit(hint) or budget, profile.batch_tokens)
         prefix = embedding_prefix(hint, task)
         target = min(profile.passage_tokens, budget - counter(prefix) - 8)
@@ -135,57 +136,6 @@ def _plan(texts, profile, task):
         return result
 
 
-_queue_guard = threading.Lock()
-_queues = {}
-
-
-class EndpointSlot:
-    """Bounded, priority-ordered local queue plus one OS lease per endpoint.
-
-    Independent processes share the lease; priority ordering is process-local.
-    """
-    def __init__(self, profile, priority):
-        self.profile = profile
-        self.key = profile.api_base.rstrip('/').removesuffix('/v1')
-        self.ticket = (priority, time.monotonic(), object())
-        self.lease = None
-
-    async def __aenter__(self):
-        with _queue_guard:
-            queue = _queues.setdefault(self.key, [])
-            if len(queue) >= self.profile.queue_limit:
-                raise RuntimeError('Embedding queue is full')
-            queue.append(self.ticket)
-        try:
-            deadline = time.monotonic() + self.profile.queue_timeout
-            while time.monotonic() < deadline:
-                with _queue_guard:
-                    first = min(_queues[self.key], key=lambda x: x[:2]) == self.ticket
-                if first:
-                    try:
-                        name = hashlib.sha256(self.key.encode()).hexdigest()[:24]
-                        self.lease = RuntimeLease(Path(config.logging.base_log_dir) / 'embedding_endpoints' / (name + '.lock'))
-                        return self
-                    except RuntimeError:
-                        pass
-                await asyncio.sleep(.05)
-            raise TimeoutError('Embedding endpoint queue timed out')
-        except BaseException:
-            self._release()
-            raise
-
-    def _release(self):
-        if self.lease:
-            self.lease.close()
-        with _queue_guard:
-            _queues[self.key].remove(self.ticket)
-            if not _queues[self.key]:
-                del _queues[self.key]
-
-    async def __aexit__(self, *_):
-        self._release()
-
-
 class EmbeddingService:
     def __init__(self, profile=None, embedder=None):
         self.profile = (profile or resolve_profile()).model_copy(deep=True)
@@ -208,7 +158,7 @@ class EmbeddingService:
         self._runtime_limit = None
         self.cache_lock = threading.Lock()
 
-    async def _plans(self, texts, profile, task, priority):
+    async def _plans(self, texts, profile, task):
         budget = min(profile.max_embed_tokens, profile.batch_tokens)
         keys = [(task, budget, hashlib.sha256(text.encode()).hexdigest()) for text in texts]
         found, missing = {}, OrderedDict()
@@ -222,8 +172,7 @@ class EmbeddingService:
                     found[key] = cached
         if missing:
             if self.native:
-                async with EndpointSlot(profile, priority):
-                    generated = await asyncio.to_thread(_plan, list(missing.values()), profile, task)
+                generated = await asyncio.to_thread(_plan, list(missing.values()), profile, task)
             else:
                 def local_plan():
                     return [split_passages(text, min(profile.passage_tokens, max(1, profile.max_embed_tokens - 64)))
@@ -249,27 +198,57 @@ class EmbeddingService:
                         self._cached_plan_passages -= len(removed)
         return [[dict(passage) for passage in found[key]] for key in keys]
 
-    async def vectors(self, texts, *, task='similarity'):
-        """Compatibility single-vector route, using the same profile and queue.
+    async def vectors(self, texts, *, task='similarity', allow_compression=None):
+        """Compatibility single-vector route, using the same profile.
 
         Source consumers use sets(); this route retains the legacy return ABI.
         """
         profile = self.profile
+        # Pack by estimated cost: preparation fits each item to at most
+        # max_embed_tokens, so short memories share a request instead of each
+        # reserving a whole window.
+        batches, batch, tokens = [], [], 0
+        for text in texts:
+            cost = min(estimate_tokens(text) + 16, profile.max_embed_tokens)
+            if batch and (len(batch) >= profile.batch_items or tokens + cost > profile.batch_tokens):
+                batches.append(batch)
+                batch, tokens = [], 0
+            batch.append(text)
+            tokens += cost
+        if batch:
+            batches.append(batch)
+        extra = {} if allow_compression is None else {'allow_compression': allow_compression}
         result = []
-        size = min(profile.batch_items, max(1, profile.batch_tokens // profile.max_embed_tokens))
-        for offset in range(0, len(texts), size):
-            batch = texts[offset:offset + size]
-            async with EndpointSlot(profile, 0):
-                values = await self.embedder(batch, provider=profile.provider, model=profile.model,
-                    api_base=profile.api_base, max_tokens=profile.max_embed_tokens, task=task)
+        for batch in batches:
+            values = await self.embedder(batch, provider=profile.provider, model=profile.model,
+                api_base=profile.api_base, max_tokens=profile.max_embed_tokens, task=task, **extra)
             if len(values) != len(batch):
                 raise ValueError('Embedding batch returned an unexpected vector count')
             result.extend(values)
         return result
 
-    async def sets(self, texts, *, task='document', priority=0, max_passages=None):
-        request = EmbeddingRequest(texts=texts, task=task, priority=priority, max_passages=max_passages)
-        texts, task, priority, max_passages = request.texts, request.task, request.priority, request.max_passages
+    def _collect(self, texts, plans, task):
+        """Split planned passages into cached vectors and passages still to embed."""
+        unique, values = OrderedDict(), {}
+        for text, passages in zip(texts, plans):
+            for passage in passages:
+                body = text[passage['start_char']:passage['end_char']]
+                digest = hashlib.sha256((task + '\0' + body).encode()).hexdigest()
+                passage['_key'] = digest
+                with self.cache_lock:
+                    cached = self.cache.get(digest)
+                    if cached is not None:
+                        self.cache.move_to_end(digest)
+                if cached is not None:
+                    values[digest] = cached
+                else:
+                    cost = passage['token_count'] if 'token_count' in passage else estimate_tokens(body) + 64
+                    unique[digest] = (body, cost)
+        return unique, values
+
+    async def sets(self, texts, *, task='document', max_passages=None, trim=False):
+        request = EmbeddingRequest(texts=texts, task=task, max_passages=max_passages, trim=trim)
+        texts, task, max_passages, trim = request.texts, request.task, request.max_passages, request.trim
         if not texts:
             return []
         if any(not text.strip() for text in texts):
@@ -279,23 +258,14 @@ class EmbeddingService:
             if self._runtime_limit is not None:
                 profile = profile.model_copy(update={'max_embed_tokens': min(profile.max_embed_tokens, self._runtime_limit)})
         for attempt in range(2):
-            plans = await self._plans(texts, profile, task, priority)
-            unique, values = OrderedDict(), {}
-            for text, passages in zip(texts, plans):
-                for passage in passages:
-                    body = text[passage['start_char']:passage['end_char']]
-                    digest = hashlib.sha256((task + '\0' + body).encode()).hexdigest()
-                    passage['_key'] = digest
-                    with self.cache_lock:
-                        cached = self.cache.get(digest)
-                        if cached is not None:
-                            self.cache.move_to_end(digest)
-                    if cached is not None:
-                        values[digest] = cached
-                    else:
-                        cost = passage['token_count'] if 'token_count' in passage else count_tokens(body) + 64
-                        unique[digest] = (body, cost)
+            plans = await self._plans(texts, profile, task)
+            unique, values = self._collect(texts, plans, task)
             limit = max_passages if max_passages is not None else profile.max_work_passages
+            if len(unique) > limit and trim:
+                # Score every source on its opening passages rather than none of them.
+                per_text = max(1, limit // len(texts))
+                plans = [passages[:per_text] for passages in plans]
+                unique, values = self._collect(texts, plans, task)
             if len(unique) > limit:
                 raise RuntimeError(f'Embedding work budget exceeded: {len(unique)} missing passages, limit {limit}')
             try:
@@ -313,8 +283,7 @@ class EmbeddingService:
                                   max_tokens=profile.max_embed_tokens, task=task)
                     if self.native:
                         kwargs['allow_compression'] = False
-                    async with EndpointSlot(profile, priority):
-                        vectors = await self.embedder([body for _, body in batch], **kwargs)
+                    vectors = await self.embedder([body for _, body in batch], **kwargs)
                     if len(vectors) != len(batch):
                         raise ValueError('Embedding batch returned an unexpected vector count')
                     for (key, _), vector in zip(batch, vectors):

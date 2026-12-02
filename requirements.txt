@@ -17,6 +17,7 @@ pytest==9.1.1
 python-dotenv==1.2.4
 PyYAML==6.0.3
 tiktoken==0.14.0
+tokenizers==0.21.1
 uvicorn==0.54.0
 click==8.5.0
 beautifulsoup4==4.15.0

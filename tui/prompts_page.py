@@ -8,9 +8,10 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, ListView, Input, Button, TextArea, Select, Static
 
+from tui.widgets import SelectableItem
 from tui.shared import (
     PATHS, discover_bots, load_yaml_file, save_yaml_file,
-    validate_prompts, create_bot_stub, SelectableItem,
+    validate_prompts, create_bot_stub,
 )
 
 

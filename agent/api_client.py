@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from compute_guard import budget_report, gpu_slot, ollama_embed, warm_ollama
 from interaction_progress import activity
 
 from api_schema import (
@@ -38,6 +37,8 @@ from api_schema import (
     ReasoningConfig,
     SamplingConfig,
     TokenUsage,
+    effort_for_budget,
+    thinking_reasoning,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -134,6 +135,13 @@ def initialize_api_client(args):
     # Preserve the identity of api for runtime/worker references.
     for name in APIState.model_fields:
         setattr(api, name, getattr(configured, name))
+    from bot_config import config as bot_settings
+    if bot_settings.persona.thinking is not None:
+        # The agent's saved thinking setting overrides the provider's reasoning defaults.
+        update_api_thinking(bot_settings.persona.thinking)
+    from tokenizer import bind_chat_model
+    # Chat budgets for this agent count with its chat model's tokenizer.
+    bind_chat_model(api.api_type, api.model_name, api.api_base)
     logging.info("Initialized API client (%s, model=%s)", api.api_type, api.model_name)
 
 
@@ -177,6 +185,12 @@ def update_api_repetition_penalty(value: float | None) -> None:
 def update_api_reasoning(**changes) -> None:
     """Update only supplied fields; explicit None clears nullable defaults."""
     api.reasoning = ReasoningConfig.model_validate({**api.reasoning.model_dump(), **changes})
+
+
+def update_api_thinking(value) -> ReasoningConfig:
+    """Apply one thinking setting (default, none, a level or a token budget) to this client."""
+    update_api_reasoning(**thinking_reasoning(value))
+    return api.reasoning
 
 
 def log_api_record(data: dict, *, state: APIState | None = None):
@@ -653,7 +667,18 @@ def build_chat_messages(
     return msgs
 
 
-async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
+ANTHROPIC_DEFAULT_MAX_TOKENS = 16_000  # Used only when max_output_tokens is None; Anthropic requires a value.
+
+_DROPPED_CONNECTION = frozenset({"APIConnectionError", "ConnectError", "RemoteProtocolError"})
+
+
+def _dropped_connection(error: Exception) -> bool:
+    """A server that restarted or swapped models mid-request; timeouts are not retried."""
+    names = {cls.__name__ for cls in type(error).__mro__}
+    return bool(names & _DROPPED_CONNECTION) and "APITimeoutError" not in names
+
+
+async def retry_api_call(func, *a, max_retries=3, retry_delay=2, **kw):
     for attempt in range(max_retries):
         try:
             with activity('thinking' if attempt == 0 else 'retrying',
@@ -661,11 +686,13 @@ async def retry_api_call(func, *a, max_retries=3, retry_delay=1, **kw):
                 return await func(*a, **kw)
         except Exception as e:
             status = getattr(e, "status_code", None)
-            retryable = status == 429 or (status and 500 <= status < 600)
+            retryable = status == 429 or (status and 500 <= status < 600) or _dropped_connection(e)
             if retryable and attempt < max_retries - 1:
-                delay = retry_delay * (2**attempt)
+                # 2s then 8s: long enough for a local server to finish reloading a model.
+                delay = retry_delay * (4**attempt)
                 logging.warning(
-                    "HTTP %s from provider, retry %d/%d in %.1fs", status, attempt + 1, max_retries, delay
+                    "Provider %s, retry %d/%d in %.1fs",
+                    f"HTTP {status}" if status else type(e).__name__, attempt + 1, max_retries, delay,
                 )
                 with activity('retrying', current=attempt + 2, total=max_retries):
                     await asyncio.sleep(delay)
@@ -881,6 +908,22 @@ def _content_text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _local_reasoning_effort(provider: str, reasoning: ReasoningConfig) -> str | None:
+    """Effort level for local servers, which take levels but ignore per-request token budgets.
+
+    Thinking off is sent as enable_thinking only: on llama.cpp templates an effort of
+    "none" makes models write their thinking inline into the reply. Ollama accepts it.
+    """
+    if reasoning.effort:
+        return reasoning.effort
+    if reasoning.budget_tokens:
+        return effort_for_budget(reasoning.budget_tokens)
+    if reasoning.enabled is False:
+        return "none" if provider == "ollama" else None
+    # Unsloth Studio takes enable_thinking on its own; the others need a level to turn thinking on.
+    return "medium" if reasoning.enabled and provider != "unsloth" else None
+
+
 def _openai_extra_body(provider: str, sampling: SamplingConfig, options: ProviderOptions) -> dict[str, Any]:
     body: dict[str, Any] = {}
     if provider in ("llama-server", "vllm", "unsloth"):
@@ -895,8 +938,9 @@ def _openai_extra_body(provider: str, sampling: SamplingConfig, options: Provide
     if provider == "unsloth":
         if options.reasoning.enabled is not None:
             body["enable_thinking"] = options.reasoning.enabled
-        if options.reasoning.effort:
-            body["reasoning_effort"] = options.reasoning.effort
+        effort = _local_reasoning_effort(provider, options.reasoning)
+        if effort:
+            body["reasoning_effort"] = effort
         if options.server_tools.enabled:
             body["enable_tools"] = True
             if options.server_tools.enabled_tools:
@@ -1000,11 +1044,9 @@ async def _openai_compat_chat(request: ProviderRequest, msgs: list) -> tuple[Pro
     max_tokens_key = (
         "max_completion_tokens" if provider in ("openai", "openrouter", "vllm", "unsloth") else "max_tokens"
     )
-    kwargs: dict[str, Any] = {
-        "model": model,
-        "messages": msgs,
-        max_tokens_key: sampling.max_output_tokens,
-    }
+    kwargs: dict[str, Any] = {"model": model, "messages": msgs}
+    if sampling.max_output_tokens is not None:
+        kwargs[max_tokens_key] = sampling.max_output_tokens
     kwargs.update(adapt_tools(request.tools, provider))
 
     if provider == "openai":
@@ -1018,19 +1060,16 @@ async def _openai_compat_chat(request: ProviderRequest, msgs: list) -> tuple[Pro
             frequency_penalty=sampling.frequency_penalty,
             presence_penalty=sampling.presence_penalty,
         )
-    if provider in ("ollama", "llama-server") and (
-        options.reasoning.effort or options.reasoning.enabled is not None
-    ):
-        kwargs["reasoning_effort"] = options.reasoning.effort or (
-            "medium" if options.reasoning.enabled else "none"
-        )
+    if provider in ("ollama", "llama-server"):
+        effort = _local_reasoning_effort(provider, options.reasoning)
+        if effort:
+            kwargs["reasoning_effort"] = effort
 
     extra_body = _openai_extra_body(provider, sampling, options)
     if extra_body:
         kwargs["extra_body"] = extra_body
     async with _client(provider, request.config) as client:
-        async with gpu_slot(provider, request.config.api_base):
-            r = await retry_api_call(client.chat.completions.create, **kwargs)
+        r = await retry_api_call(client.chat.completions.create, **kwargs)
     choice = r.choices[0]
     msg = choice.message
     tool_calls = _extract_openai_tool_calls(msg)
@@ -1093,12 +1132,13 @@ async def _openai_responses_call(
     kwargs = {
         "model": config.model_name,
         "input": input_items,
-        "max_output_tokens": sampling.max_output_tokens,
         "tools": tools,
         "tool_choice": "auto",
         "store": False,
         "include": ["reasoning.encrypted_content"],
     }
+    if sampling.max_output_tokens is not None:
+        kwargs["max_output_tokens"] = sampling.max_output_tokens
     instructions = request.instructions
     if instructions:
         kwargs["instructions"] = instructions
@@ -1133,10 +1173,12 @@ async def _call_anthropic(request: ProviderRequest, user_content: Any, tool_runt
     tools_payload = adapt_tools(request.tools, request.provider)
     sys = request.instructions or None
     messages = [{"role": "user", "content": user_content}]
+    # Anthropic requires max_tokens; an unset cap falls back to a fixed default.
+    max_tokens = sampling.max_output_tokens or ANTHROPIC_DEFAULT_MAX_TOKENS
     kwargs: dict[str, Any] = {
         "model": config.model_name,
         "messages": messages,
-        "max_tokens": sampling.max_output_tokens,
+        "max_tokens": max_tokens,
     }
     if not _anthropic_rejects_sampling(config.model_name):
         kwargs["temperature"] = sampling.temperature
@@ -1166,7 +1208,7 @@ async def _call_anthropic(request: ProviderRequest, user_content: Any, tool_runt
             kwargs["thinking"] = {"type": "adaptive", "display": display}
         else:
             budget = options.reasoning.budget_tokens or 2048
-            if budget < 1024 or budget >= sampling.max_output_tokens:
+            if budget < 1024 or budget >= max_tokens:
                 raise ValueError(
                     "Anthropic manual thinking budget must be at least 1024 and less than max_tokens"
                 )
@@ -1457,6 +1499,34 @@ def build_record(
 # Embedding transport
 
 
+def ollama_keep_alive() -> int | str:
+    """Ollama takes seconds as a number or a duration with a unit; a bare "-1" string is rejected."""
+    from bot_config import config as bot_settings
+    value = str(bot_settings.compute.keep_alive).strip()
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+async def ollama_embed(model: str, inputs: list[str], api_base: str | None) -> list[list[float]]:
+    """Native /api/embed, the only Ollama route that carries keep_alive and num_gpu.
+
+    Ollama has no per-model placement setting, so num_gpu: 0 on each request is how
+    the embedder stays on the CPU while generation keeps the GPU.
+    """
+    import httpx
+    from bot_config import config as bot_settings
+    base = (api_base or "http://localhost:11434").rstrip("/").removesuffix("/v1")
+    body = {"model": model, "input": inputs, "keep_alive": ollama_keep_alive(),
+            "options": {"num_gpu": 0} if bot_settings.compute.embedding_on_cpu else {}}
+    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
+        response = await client.post(base + "/api/embed", json=body)
+    if response.status_code != 200:
+        raise RuntimeError(f"{base}/api/embed failed ({response.status_code}): {response.text[:300]}")
+    return response.json()["embeddings"]
+
+
 async def get_embeddings(
     text: str | list[str],
     provider: str | None = None,
@@ -1535,9 +1605,9 @@ async def get_embeddings(
         if len(vectors) != len(original_items):
             raise RuntimeError("Gemini returned an unexpected embedding vector count")
         return vectors[0] if single else vectors
-    if provider == "ollama" and bot_settings.compute.embedding_on_cpu:
-        async with gpu_slot(provider, embedding_base, embedding=True):
-            vectors = await ollama_embed(embed_model, [text] if single else list(text), embedding_base)
+    if provider == "ollama":
+        # Native route always: /v1 cannot carry keep_alive, so it would reset warm-up's residency.
+        vectors = await ollama_embed(embed_model, [text] if single else list(text), embedding_base)
         if len(vectors) != len(original_items):
             raise RuntimeError("ollama returned an unexpected embedding vector count")
         return vectors[0] if single else vectors
@@ -1551,8 +1621,7 @@ async def get_embeddings(
     )
     try:
         try:
-            async with gpu_slot(provider, embedding_base, embedding=True):
-                res = await client.embeddings.create(model=embed_model, input=text)
+            res = await client.embeddings.create(model=embed_model, input=text)
         except openai.APIStatusError as error:
             match = re.search(
                 r"(?:current batch size:\s*|max context size\s*\(|available context size\s*\()(\d+)",
@@ -1574,8 +1643,7 @@ async def get_embeddings(
                 original_items, **preparation, server_limit=runtime_limit
             )
             text = prepared.inputs[0] if single else prepared.inputs
-            async with gpu_slot(provider, embedding_base, embedding=True):
-                res = await client.embeddings.create(model=embed_model, input=text)
+            res = await client.embeddings.create(model=embed_model, input=text)
     finally:
         await client.close()
     ordered = sorted(res.data, key=lambda item: getattr(item, "index", 0))
@@ -1586,37 +1654,6 @@ async def get_embeddings(
 
 
 get_embeddings.lossless_passages = True
-
-
-async def warm_local_models(*, state=None) -> list[str]:
-    """Report the VRAM/RAM budget, then load the local generation and embedding models once."""
-    from bot_config import config as bot_settings
-
-    compute = bot_settings.compute
-    report = await budget_report()
-    for line in report:
-        (logging.warning if line.startswith("WARN") else logging.info)("compute: %s", line)
-    if not compute.warm_on_start:
-        return report
-    active = state if state is not None else api
-    selected = bot_settings.embedding
-    if selected.enabled:
-        embed_provider, embed_model, embed_base = selected.provider, selected.model, selected.api_base
-    else:
-        profile = bot_settings.providers.ollama
-        embed_provider, embed_model = "ollama", profile.embedding_model
-        embed_base = profile.embedding_api_base or profile.api_base
-    generation = (
-        (active.model_name, active.api_base or bot_settings.providers.ollama.api_base)
-        if active.api_type == "ollama" and active.model_name else None
-    )
-    embedding = (embed_model, embed_base) if embed_provider == "ollama" else None
-    try:
-        await warm_ollama(generation, embedding)
-    except Exception as error:  # A missed warm-up costs one slow first call, never the bot.
-        logging.warning("compute: warm-up failed: %s", error)
-        report.append(f"WARN: warm-up failed: {error}")
-    return report
 
 
 # Interactive CLI

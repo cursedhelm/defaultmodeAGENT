@@ -2,106 +2,53 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 import uuid
 
 from pydantic import BaseModel
-from bot_config import BotConfig, _merge_config, config_for_agent
-
-SECRETS = {'api_key', 'api_keys', 'token', 'discord_token', 'github_token', 'notion_api_key', 'password', 'secret'}
-
-
-def public(value):
-    if isinstance(value, dict):
-        return {k: public(v) for k, v in value.items() if k.casefold() not in SECRETS}
-    if isinstance(value, (tuple, list, set)):
-        return [public(v) for v in value]
-    return value
-
-
-def atomic_write(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
-
-
-def revision(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
-
-
-def merge(target, patch):
-    for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            merge(target[key], value)
-        else:
-            target[key] = value
+from bot_config import BotConfig
+# Overrides are written in one place for every surface; these names stay importable here.
+from config_edits import (AgentOverrides, OverrideChange, atomic_write, dotted, merge,  # noqa: F401
+                          public, reject_secrets)
 
 
 class ConfigEdits:
+    """Staged /config edits: each set() is validated now and written together by save()."""
+
     def __init__(self, agent, home):
         self.agent = agent
-        self.path = Path(home) / BotConfig().logging.base_log_dir / agent / 'config_overrides.json'
+        self.store = AgentOverrides(agent, Path(home) / BotConfig().logging.base_log_dir)
+        self.path = self.store.path
         self.reload()
 
     def reload(self):
-        self.settings = config_for_agent(self.agent)
-        self.base_revision = revision(self.path)
+        self.settings = self.store.settings()
+        self.base_revision = self.store.revision()
         self.patch = {}
 
     def set(self, field, value):
-        parts = field.split('.')
-        if any(p.casefold() in SECRETS for p in parts):
-            raise ValueError('Credentials belong in the application .env')
-        # Walk actual Pydantic fields before validation: BaseModel can ignore extras.
         current = self.settings
-        for part in parts:
+        for part in field.split('.'):
             if not isinstance(current, BaseModel) or part not in type(current).model_fields:
                 raise ValueError(f'Unknown configuration field: {field}')
             current = getattr(current, part)
-        patch = cursor = {}
-        for part in parts[:-1]:
-            cursor = cursor.setdefault(part, {})
-        cursor[parts[-1]] = value
-        # Reject secret fields even when replacing a whole nested model.
-        def check(item):
-            if isinstance(item, dict):
-                for key, val in item.items():
-                    if key.casefold() in SECRETS:
-                        raise ValueError('Credentials belong in the application .env')
-                    check(val)
-        check(patch)
         if isinstance(current, BaseModel):
             raise ValueError('Set a single field using its dotted name')
-        values = self.settings.model_dump()
-        merge(values, patch)
-        candidate = BotConfig.model_validate(values)
-        merge(self.patch, patch)
-        self.settings = candidate
-        return candidate
+        patch = dotted(field, value)
+        reject_secrets(patch)
+        staged = json.loads(json.dumps(self.patch))
+        merge(staged, patch)
+        values = self.store.read()
+        merge(values, json.loads(json.dumps(staged)))
+        self.settings = self.store.settings(values)  # Validates now; nothing is written until save().
+        self.patch = staged
+        return self.settings
 
     def save(self):
-        if revision(self.path) != self.base_revision:
-            raise RuntimeError('Configuration changed elsewhere; /config reload before saving')
-        values = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
-        merge(values, self.patch)
-        effective = BotConfig().model_dump()
-        _merge_config(effective, values)
-        BotConfig.model_validate(effective)
-        atomic_write(self.path, (json.dumps(values, indent=2, ensure_ascii=False) + '\n').encode())
-        self.base_revision = revision(self.path)
+        self.store.apply(OverrideChange(patch=self.patch, expected_revision=self.base_revision))
+        self.base_revision = self.store.revision()
         self.patch = {}
         return self.path
 

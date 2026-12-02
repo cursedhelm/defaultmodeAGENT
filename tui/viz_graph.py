@@ -19,6 +19,7 @@ import re
 import threading
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 
 from tui.shared import (
     PATHS,
@@ -26,6 +27,9 @@ from tui.shared import (
     VIZ_PIPELINE_VERSION,
     build_tfidf_vectors,
     load_memory_cache,
+    load_viz_cache,
+    reduce_dimensions_sparse,
+    save_viz_cache,
     tokenize,
     _legacy_viz_cache_dir,
 )
@@ -616,3 +620,32 @@ def resolve_graph(
     if persist:
         save_graph_cache(graph)
     return graph
+
+
+class Projection(BaseModel):
+    """A graph's 2-D layout for one method, and whether it came from the projection cache."""
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    method: str
+    coords: np.ndarray
+    raw_magnitudes: np.ndarray
+    cached: bool
+
+
+def project(graph: VizGraph, method: str, *, rebuild: bool = False,
+            on_reduce=None, cancelled=lambda: False) -> Optional[Projection]:
+    """Cached projection, else reduce and cache it. The one path for the TUI canvas and the web view.
+
+    ``on_reduce`` runs before the (slow) reduction; ``cancelled`` can stop it before it starts.
+    """
+    memory_ids = list(map(int, graph.memory_ids.tolist()))
+    cached = None if rebuild else load_viz_cache(graph.bot_name, method, memory_ids, source_key=graph.source_key)
+    if cached is not None:
+        coords, raw_magnitudes = cached
+        return Projection(method=method, coords=coords, raw_magnitudes=raw_magnitudes, cached=True)
+    if on_reduce:
+        on_reduce()
+    if cancelled():
+        return None
+    coords = reduce_dimensions_sparse(graph.sparse, method)
+    save_viz_cache(graph.bot_name, method, memory_ids, coords, graph.raw_magnitudes, source_key=graph.source_key)
+    return Projection(method=method, coords=coords, raw_magnitudes=graph.raw_magnitudes, cached=False)

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from tokenizer import count_tokens
+from tokenizer import counter_for, estimate_tokens
 from tools.chronpression import chronomic_filter, fit_compressed_units
 
 EMBEDDING_PREPARATION_VERSION = 'chronpression-native-v1'
@@ -20,11 +20,51 @@ class EmbeddingCapacityError(ValueError):
         super().__init__(f'Embedding passage exceeds the {limit} token capacity')
 
 
+# Trained input windows, most specific name first. The saved max_embed_tokens is
+# only a ceiling; the effective budget is the smallest of it, this, and any
+# limit the serving process reports.
+MODEL_LIMITS = (
+    ('embeddinggemma-2', 8192), ('embeddinggemma', 2048),
+    ('snowflake-arctic-embed2', 8192), ('snowflake-arctic-embed', 512),
+    ('nomic-embed-text', 8192), ('bge-m3', 8192), ('qwen3-embedding', 32768),
+    ('mxbai-embed-large', 512), ('granite-embedding', 512), ('bge-', 512), ('e5-', 512),
+    ('paraphrase-multilingual', 128), ('minilm', 256),
+    ('text-embedding-3', 8191), ('text-embedding-ada', 8191),
+    ('gemini-embedding', 2048), ('text-embedding-004', 2048),
+)
+
+
 def embedding_model_limit(model: str) -> int | None:
     name = model.casefold().replace('_', '-').replace('embeddinggemma2', 'embeddinggemma-2')
-    if 'embeddinggemma' in name:
-        return 8192 if 'embeddinggemma-2' in name else 2048
+    for key, limit in MODEL_LIMITS:
+        if key in name:
+            return limit
     return None
+
+
+_OLLAMA_LIMITS: dict[tuple[str, str], int | None] = {}
+
+
+def ollama_context_limit(client: httpx.Client, base: str, model: str) -> int | None:
+    """Trained context from /api/show, lowered by a Modelfile num_ctx. Cached per model."""
+    key = (base, model)
+    if key not in _OLLAMA_LIMITS:
+        limit = None
+        try:
+            response = client.post(base.rstrip('/') + '/api/show', json={'model': model})
+            response.raise_for_status()
+            shown = response.json()
+            for name, value in (shown.get('model_info') or {}).items():
+                if name.endswith('.context_length') and isinstance(value, int) and value > 0:
+                    limit = value
+            for line in str(shown.get('parameters') or '').splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == 'num_ctx' and parts[1].isdigit():
+                    limit = min(limit or int(parts[1]), int(parts[1]))
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None  # Not cached: the server may simply not be up yet.
+        _OLLAMA_LIMITS[key] = limit
+    return _OLLAMA_LIMITS[key]
 
 
 def embedding_prefix(model: str, task: str, title: str | None = None) -> str:
@@ -92,8 +132,8 @@ def fit_item(text: str, prefix: str, budget: int, counter) -> tuple[str, dict]:
 
     # Estimate unit costs locally to avoid one HTTP round trip per sentence.
     # Native verification of each joined result remains authoritative.
-    ratio = max(.05, (best_count - prefix_tokens) / max(1, count_tokens(best)))
-    estimated_count = lambda value: math.ceil(count_tokens(value) * ratio)
+    ratio = max(.05, (best_count - prefix_tokens) / max(1, estimate_tokens(best)))
+    estimated_count = lambda value: math.ceil(estimate_tokens(value) * ratio)
     fitting_budget = body_budget
     for _ in range(5):
         candidate = fit_compressed_units(best, fitting_budget, token_counter=estimated_count)
@@ -136,8 +176,10 @@ def _prepare_sync(texts: list[str], *, provider: str, model: str, api_base: str 
             counter = NativeCounter(client, base, model)
             tokenizer = 'llama.cpp'
         else:
-            counter = count_tokens
-            tokenizer = 'cl100k_base estimate'
+            if provider == 'ollama' and api_base:
+                budget = min(budget, ollama_context_limit(client, api_base, model) or budget)
+            counter = counter_for(provider, model, api_base)
+            tokenizer = getattr(counter, 'name', 'cl100k_base') + ('' if getattr(counter, 'exact', False) else ' estimate')
         model_limit = embedding_model_limit(model_hint)
         if model_limit:
             budget = min(budget, model_limit)

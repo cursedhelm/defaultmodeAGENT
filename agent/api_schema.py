@@ -54,7 +54,8 @@ class SamplingConfig(PersistableModel):
     top_k: int | None = Field(default=None, ge=-1)
     min_p: float | None = Field(default=None, ge=0.0, le=1.0)
     repetition_penalty: float | None = Field(default=None, gt=0.0)
-    max_output_tokens: int = Field(default=12_000, gt=0)
+    # None sends no output cap, so the server's own limit applies (Anthropic requires one; see api_client).
+    max_output_tokens: int | None = Field(default=None, gt=0)
 
 
 class ReasoningConfig(PersistableModel):
@@ -63,6 +64,45 @@ class ReasoningConfig(PersistableModel):
     budget_tokens: int | None = Field(default=None, gt=0)
     capture: bool = True
     mode: Literal["adaptive", "enabled"] | None = None
+
+
+THINKING_LEVELS = ("minimal", "low", "medium", "high", "max")
+THINKING_USAGE = "thinking: default | none | " + " | ".join(THINKING_LEVELS) + " | <token budget>"
+
+
+def thinking_reasoning(value: Any) -> dict[str, Any]:
+    """One user-facing thinking setting as ReasoningConfig fields.
+
+    default clears to the provider's behaviour, none disables thinking, a level
+    sets effort, and a positive integer sets a token budget.
+    """
+    text = "default" if value is None else str(value).strip().casefold()
+    cleared = {"enabled": None, "effort": None, "budget_tokens": None}
+    if text in ("", "default", "auto"):
+        return cleared
+    if text in ("none", "off", "0"):
+        return {**cleared, "enabled": False}
+    if text in THINKING_LEVELS:
+        return {**cleared, "enabled": True, "effort": text}
+    if text.isdigit():
+        return {**cleared, "enabled": True, "budget_tokens": int(text)}
+    raise ValueError("use " + THINKING_USAGE)
+
+
+def describe_thinking(reasoning: "ReasoningConfig") -> str:
+    if reasoning.enabled is False:
+        return "none"
+    if reasoning.budget_tokens:
+        return f"{reasoning.budget_tokens} tokens"
+    return reasoning.effort or ("on" if reasoning.enabled else "default")
+
+
+def effort_for_budget(tokens: int) -> str:
+    """Nearest effort level, for servers that take levels but not per-request token budgets."""
+    for level, ceiling in (("minimal", 256), ("low", 1024), ("medium", 4096), ("high", 16384)):
+        if tokens <= ceiling:
+            return level
+    return "max"
 
 
 class ProviderToolOptions(PersistableModel):

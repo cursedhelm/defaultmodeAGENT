@@ -30,7 +30,7 @@ from yt_dlp import YoutubeDL
 from concurrent.futures import ThreadPoolExecutor
 
 from .chronpression import chronomic_filter
-from tokenizer import count_tokens, encode_text, decode_tokens
+from tokenizer import count_tokens, truncate_tokens, truncate_tokens_end
 
 # Optional Playwright import for JS-heavy sites
 try:
@@ -338,39 +338,24 @@ async def parallel_compress(text: str, compression: float = 0.5, fuzzy_strength:
 def truncate_middle_tokens(text: str, max_tokens: int, preserve_ratio: float = PRESERVE_RATIO) -> str:
     if not text:
         return text
-    current_tokens = count_tokens(text)
-    if current_tokens <= max_tokens:
+    if count_tokens(text) <= max_tokens:
         return text
     preserve_tokens = int(max_tokens * preserve_ratio)
-    head_tokens = preserve_tokens // 2
-    tail_tokens = preserve_tokens // 2
-    tokens = encode_text(text)
-    head_end = head_tokens
-    try:
-        search_start = max(0, head_tokens - 50)
-        search_end = min(len(tokens), head_tokens + 50)
-        for i in range(search_end - 1, search_start - 1, -1):
-            token_text = decode_tokens([tokens[i]])
-            if any(punct in token_text for punct in ['. ', '.\n', '! ', '!\n', '? ', '?\n']):
-                head_end = i + 1
-                break
-    except:
-        pass
-    head_tokens_actual = tokens[:head_end]
-    tail_tokens_actual = tokens[-tail_tokens:] if tail_tokens > 0 else []
-    head_text = decode_tokens(head_tokens_actual).rstrip()
-    tail_text = decode_tokens(tail_tokens_actual).lstrip() if tail_tokens_actual else ""
-    return head_text + "\n\n[...content truncated...]\n\n" + tail_text
+    head = truncate_tokens(text, preserve_tokens // 2)
+    # Prefer ending the head on a sentence boundary within its last stretch.
+    marks = ('. ', '.\n', '! ', '!\n', '? ', '?\n')
+    cut = max(head.rfind(mark, max(0, len(head) - 400)) for mark in marks)
+    if cut > 0:
+        head = head[:cut + 1]
+    tail = truncate_tokens_end(text, preserve_tokens // 2) if preserve_tokens // 2 > 0 else ""
+    return head.rstrip() + "\n\n[...content truncated...]\n\n" + tail.lstrip()
 
 def truncate_field_tokens(text: str, max_tokens: int) -> str:
     if not text:
         return text
-    current_tokens = count_tokens(text)
-    if current_tokens <= max_tokens:
+    if count_tokens(text) <= max_tokens:
         return text
-    tokens = encode_text(text)
-    truncated_tokens = tokens[:max_tokens - 1]
-    return decode_tokens(truncated_tokens) + "..."
+    return truncate_tokens(text, max_tokens - 1) + "..."
 
 
 async def scrape_webpage(url: str, cache=None, user_id=None) -> dict:

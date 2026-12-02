@@ -9,7 +9,7 @@ from tools.factory import todo_context
 
 
 COMMANDS = frozenset({
-    'help', 'persona', 'attention', 'mentions', 'reranking', 'spike', 'kill', 'resume',
+    'help', 'persona', 'think', 'attention', 'mentions', 'reranking', 'spike', 'kill', 'resume',
     'dmn', 'reader', 'add_memory', 'clear_memories', 'search_memories', 'summarize',
     'get_logs', 'todo', 'goal', 'todont', 'clear_todos', 'index_repo', 'ask_repo', 'repo_file_chat',
 })
@@ -57,6 +57,16 @@ async def execute_command(runtime, request: CommandRequest) -> CommandResult:
             if runtime.dmn_processor:
                 runtime.dmn_processor.set_amygdala_response(value)
         text = f'Amygdala arousal: {runtime.amygdala_response}%'
+    elif name == 'think':
+        from api_schema import THINKING_USAGE, describe_thinking
+        if len(args) > 1:
+            raise ValueError('use ' + THINKING_USAGE)
+        if args:
+            reasoning = runtime.update_api_thinking(args[0])
+        else:
+            state = getattr(runtime, 'api', None) or getattr(getattr(runtime, '_api', None), 'api', None)
+            reasoning = state.reasoning
+        text = f'Thinking: {describe_thinking(reasoning)}  ({THINKING_USAGE})'
     elif name in {'attention', 'mentions', 'reranking', 'spike'}:
         state = args[0].casefold() if args else 'status'
         if state not in {'status', 'on', 'off'} or len(args) > 1:

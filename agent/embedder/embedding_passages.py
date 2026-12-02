@@ -1,7 +1,7 @@
 """Small embedding passages referencing full, unchanged reading chunks."""
 import re
 
-from tokenizer import count_tokens
+from tokenizer import estimate_tokens as count_tokens  # agent-independent: plans are cached
 
 PASSAGE_VERSION = 'embedding-passages-v1'
 

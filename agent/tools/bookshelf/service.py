@@ -223,7 +223,7 @@ class BookshelfService:
             return self.repository.get_book(book.id) or book
 
     async def _embed_reading_chunks(self, chunks) -> dict:
-        sets = await self.embeddings.sets([chunk.text for chunk in chunks], task='document', priority=1)
+        sets = await self.embeddings.sets([chunk.text for chunk in chunks], task='document')
         return {chunk.id: passages for chunk, passages in zip(chunks, sets)}
 
     async def reindex_book(self, book_id):

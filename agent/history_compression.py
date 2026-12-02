@@ -1,7 +1,7 @@
 """Disposable prompt-history compression; never used to construct stored memories."""
 
 from chunker import truncate_middle
-from tokenizer import count_tokens, encode_text, decode_tokens
+from tokenizer import count_tokens, truncate_tokens
 from tools.chronpression import chronomic_filter, fit_compressed_units
 
 
@@ -23,7 +23,7 @@ def _truncate_to_budget(text, budget):
     # The existing formatter can add an ellipsis/code fence beyond its nominal
     # limit. Enforce the hard cap on the enabled compression path only.
     if count_tokens(result) > budget:
-        result = decode_tokens(encode_text(result)[:budget])
+        result = truncate_tokens(result, budget)
     return result
 
 

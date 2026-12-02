@@ -111,6 +111,17 @@ class PersonaConfig(BaseModel):
     reranking_blend_factor: float = Field(default=0.5, description="Weight for blending initial search scores with reranking similarity (0-1)") 
     minimum_reranking_threshold: float = Field(default=0.64, description="Minimum threshold for reranked memories") 
     mood_coefficient: float = Field(default=0.15, description="Coefficient (0-1) that controls how strongly amygdala state lowers or raises the memory-selection threshold")
+    thinking: str | None = Field(default=None, description="Thinking: none, minimal, low, medium, high, max or a token budget; empty uses the provider default")
+
+    @field_validator('thinking')
+    @classmethod
+    def _valid_thinking(cls, value):
+        if value is not None:
+            from api_schema import thinking_reasoning
+            thinking_reasoning(value)  # Reject typos at load, not on the first reply.
+            if str(value).strip().casefold() in ('', 'default', 'auto'):
+                return None
+        return value
 
 class SystemConfig(BaseModel):
     """System-wide configuration"""
@@ -251,7 +262,7 @@ class EmbeddingConfig(BaseModel):
     provider: str = Field( default='ollama', description="Provider for embedding service" )
     model: str = Field( default='all-minilm', description="Specific model for embeddings" )
     api_base: str = Field( default='http://localhost:11434', description="Base URL for Ollama API" )
-    max_embed_tokens: int = Field(default=160, ge=8, description="Maximum tokens per embedding request")
+    max_embed_tokens: int = Field(default=2048, ge=8, description="Ceiling on tokens per embedding input; the model's trained or served limit applies when lower")
     passage_tokens: int = Field(default=384, ge=32, description="Small bookshelf embedding passages within larger reading chunks")
     dimensions: int | None = Field(default=384, ge=1, description="Expected vector dimensions; null discovers them automatically")
     enabled: bool = Field(default=False, description="Use this profile for recall, bookshelf, and shared todo embeddings")
@@ -261,42 +272,27 @@ class EmbeddingConfig(BaseModel):
     batch_tokens: int = Field(default=2048, ge=8)
     max_work_passages: int = Field(default=256, ge=1)
     cache_vectors: int = Field(default=5000, ge=1)
-    queue_limit: int = Field(default=32, ge=1)
-    queue_timeout: float = Field(default=30, gt=0)
+
+
+class ModelChoice(BaseModel):
+    """One role's saved model. An empty provider on DMN or Reader means "same as chat"."""
+    provider: str | None = Field(default=None, description="Provider for this role; empty follows chat")
+    model: str | None = Field(default=None, description="Model for this role; empty uses the provider default")
+
+
+class LaunchConfig(BaseModel):
+    """The saved Discord chat model, the one role without an existing home.
+
+    DMN and Reader choices already live in dmn.dmn_api_type/dmn_model/use_chronpression
+    and reading.reader_api_type/reader_model; endpoints in providers.<name>.api_base.
+    """
+    chat: ModelChoice = Field(default_factory=ModelChoice)
 
 
 class ComputeConfig(BaseModel):
-    """Memory budget and GPU arbitration for local generation and embedding servers."""
-    embedding_on_cpu: bool = Field(default=False, description="Run local embeddings on the CPU so they never contend with generation for VRAM")
-    vram_total_gb: float = Field(default=24.0, gt=0, description="Card capacity (RTX 4090 = 24)")
-    vram_reserve_gb: float = Field(default=2.5, ge=0, description="Held back for the desktop, CUDA context and KV-cache growth")
-    embedding_vram_gb: float = Field(default=1.5, ge=0, description="VRAM given to the embedding model when it runs on GPU")
-    ram_total_gb: float | None = Field(default=None, gt=0, description="System RAM; null autodetects with psutil")
-    ram_reserve_gb: float = Field(default=8.0, ge=0, description="System RAM kept free for the OS and the bot")
-    embedding_ram_gb: float = Field(default=2.0, ge=0, description="RAM the embedding model needs when it runs on CPU")
-    serialize_gpu: bool = Field(default=True, description="Gate local GPU requests behind an asyncio semaphore")
-    gpu_concurrency: int = Field(default=1, ge=1, le=8, description="Concurrent local GPU requests across generation and embedding")
-    slot_timeout_seconds: float | None = Field(default=300, gt=0, description="Max wait for a GPU slot; null waits forever")
-    keep_alive: str = Field(default='-1', description="Ollama keep_alive for warm-up; -1 keeps models resident")
-    num_ctx: int | None = Field(default=None, ge=256, description="Ollama context for warm-up; must equal OLLAMA_CONTEXT_LENGTH or the model reloads")
-    warm_on_start: bool = Field(default=True, description="Load generation and embedding models when the bot starts")
-    check_vram_on_start: bool = Field(default=True, description="Log nvidia-smi free VRAM against this budget at startup")
-
-    @property
-    def generation_vram_gb(self) -> float:
-        """Whatever the card has left after the reserve and, if on GPU, the embedder."""
-        embed = 0.0 if self.embedding_on_cpu else self.embedding_vram_gb
-        return max(self.vram_total_gb - self.vram_reserve_gb - embed, 0.0)
-
-    @property
-    def generation_vram_fraction(self) -> float:
-        """vLLM --gpu-memory-utilization value for the generation server."""
-        return round(self.generation_vram_gb / self.vram_total_gb, 3)
-
-    @property
-    def embedding_vram_fraction(self) -> float:
-        """vLLM --gpu-memory-utilization value for a GPU embedding server."""
-        return round(self.embedding_vram_gb / self.vram_total_gb, 3)
+    """Local embedding placement. Servers manage their own loading, queueing and residency."""
+    embedding_on_cpu: bool = Field(default=True, description="Run local embeddings on the CPU so they never contend with generation for VRAM")
+    keep_alive: str = Field(default='-1', description="Ollama keep_alive sent with each embedding request; -1 keeps the embedder resident")
 
 
 class SleepConfig(BaseModel):
@@ -441,7 +437,7 @@ class ReadingConfig(BaseModel):
 class CommandConfig(BaseModel):
     """Platform-neutral command and self-action authority policy."""
     system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
-    management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike' })
+    management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike', 'think' })
     general_commands: Set[str] = Field(default={ 'summarize', 'ask_repo', 'repo_file_chat', 'analyze_file' })
     bot_action_commands: Set[str] = Field(default={ 'help', 'dmn', 'reader', 'persona', 'add_memory', 'ask_repo', 'search_memories', 'kill', 'attention', 'todo', 'goal', 'todont' })
 
@@ -555,6 +551,7 @@ class InteractionConfig(BaseModel):
 class TUIConfig(BaseModel):
     """Local room dispatch and managed media limits."""
     log_refresh_seconds: Literal[0, 5, 10, 30] = Field(default=5, description="Logs page refresh interval; 0 starts with automatic refresh off")
+    theme: Literal["pink", "dark"] = Field(default="pink", description="pink: black on pink; dark: pink on black (Ctrl+T switches)")
     max_chain_turns: int = Field(default=12, ge=1, le=100)
     max_chain_depth: int = Field(default=8, ge=1, le=100)
     max_pending_turns: int = Field(default=64, ge=1)
@@ -572,7 +569,7 @@ class WebConfig(BaseModel):
     """Local operator interface; agent execution remains governed by existing settings."""
     host: Literal['127.0.0.1', 'localhost', '::1'] = '127.0.0.1'
     port: int = Field(default=8765, ge=1024, le=65535)
-    default_theme: Literal['pink', 'dark', 'mono'] = 'pink'
+    default_theme: Literal['pink', 'dark'] = 'pink'  # pink: black on pink; dark: pink on black
     page_size: int = Field(default=30, ge=1, le=200)
     max_page_size: int = Field(default=200, ge=1, le=1000)
     event_buffer: int = Field(default=256, ge=16, le=4096)
@@ -651,6 +648,7 @@ class BotConfig(BaseModel):
     cli: CLIConfig = Field(default_factory=CLIConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     compute: ComputeConfig = Field(default_factory=ComputeConfig)
+    launch: LaunchConfig = Field(default_factory=LaunchConfig)
     sleep: SleepConfig = Field(default_factory=SleepConfig)
 
 # Existing Discord processes use the default; local agent tasks use snapshots.

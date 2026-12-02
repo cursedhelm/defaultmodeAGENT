@@ -1,4 +1,5 @@
 import os
+import bisect
 import json
 import pickle
 import string
@@ -387,8 +388,8 @@ class UserMemoryIndex:
             for mid in list(scores.keys()): scores[mid]/=mx
             sm=sorted(scores.items(),key=lambda x:x[1],reverse=True)
             # Retrieval is bounded by candidate count, not by the original text
-            # size.  Hippocampus compresses candidates for embedding and the
-            # final prompt builder applies the real context-token budget.
+            # size.  Hippocampus embeds each candidate's term bag (term_bags)
+            # and the prompt builder applies the context budget.
             owners=defaultdict(list)
             if with_owners:
                 for uid,mids in self.user_memories.items():
@@ -406,6 +407,30 @@ class UserMemoryIndex:
                     if len(res)>=k: break
         self.logger.info(f"mem.search q='{query[:256]}' got={len(res)}")
         return res
+    def term_bags(self,texts):
+        """Live indexed terms and TF for each stored text, densest first.
+
+        Reflects DMN thinning, so a memory is represented by what it still
+        means in the index rather than its literal wording. Unknown texts are
+        omitted. Postings are ascending (adds append the newest mid; thinning,
+        eviction and compaction only remove or remap monotonically), so TF is
+        a bisect rather than a list scan.
+        """
+        wanted=set(texts); out={}
+        with self._mut:
+            self._check_and_reload()
+            ids={}
+            for mid,m in enumerate(self.memories):
+                if m is not None and m in wanted and m not in ids: ids[m]=mid
+            for text,mid in ids.items():
+                tf={}
+                for w in set(self.clean_text(text).split()):
+                    pl=self.inverted_index.get(w)
+                    if pl:
+                        c=bisect.bisect_right(pl,mid)-bisect.bisect_left(pl,mid)
+                        if c: tf[w]=c
+                out[text]=sorted(tf.items(),key=lambda x:(-x[1],x[0]))
+        return out
     def _calculate_similarity(self,t1,t2):
         def grams(t,n=3): return set(t[i:i+n] for i in range(len(t)-n+1))
         g1=grams(t1); g2=grams(t2); inter=len(g1&g2); uni=len(g1|g2); return inter/uni if uni>0 else 0

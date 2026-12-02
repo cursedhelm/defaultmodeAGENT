@@ -460,8 +460,7 @@ class Host:
             if not provider:
                 raise ValueError('Use /models PROVIDER')
             self.settings.providers.for_provider(provider)
-            with config_scope(self.settings):
-                models = await asyncio.to_thread(shared.get_models_for_api, provider)
+            models = await shared.models_for(self.settings, provider)
             show(models or 'No models returned; manual model IDs are accepted')
         elif command in {'provider', 'model', 'use'}:
             state = self.session.runtime._api.api if self.session else None

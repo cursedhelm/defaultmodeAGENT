@@ -46,7 +46,7 @@ async function refreshAgents(selected){
 selector.onchange=render;window.addEventListener('hashchange',render);
 try{
   boot=await api('/api/bootstrap');setToken(boot.token);
-  theme(['pink','dark','mono'].includes(localStorage.getItem('dm-theme'))?localStorage.getItem('dm-theme'):boot.theme);
+  theme(['pink','dark'].includes(localStorage.getItem('dm-theme'))?localStorage.getItem('dm-theme'):boot.theme);
   selector.append(...boot.agents.map(name=>el('option',{value:name},name)));
   if(boot.agents.includes(localStorage.getItem('dm-agent')))selector.value=localStorage.getItem('dm-agent');
   await render();

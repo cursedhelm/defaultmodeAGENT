@@ -1,4 +1,5 @@
 import {api,el,button,toolbar,heading,select,input,notice,pretty,query} from './ui.js';
+import {runningAgents} from './running.js';
 
 export async function mount(root,ctx){
   const base=`/api/agents/${encodeURIComponent(ctx.agent)}/logs`;let rows=[],follow=true,busy=false;
@@ -11,7 +12,9 @@ export async function mount(root,ctx){
     if(!rows.length)return;follow=false;const data=await api(base+'?'+query({source:source.value,search:search.value,before:Math.min(...rows.map(r=>r.id))}));rows=data.records;render();
   }),el('a',{href:base+'/export?source=all',download:''},'Export')),info);
   const inspector=el('div',{class:'panel'},el('div',{class:'panel-title'},el('h2',{},'Event'),toolbar(number,button('Open',()=>inspect(Number(number.value))))),detail);
-  root.append(el('div',{class:'split'},list,inspector));
+  // Events for this agent (two thirds) beside every running agent (one third), as in the TUI.
+  const running=runningAgents(ctx);
+  root.append(el('div',{class:'logs-layout'},el('div',{class:'split'},list,inspector),running.node));
   async function inspect(value){if(!value)return;const data=await api(base+'?'+query({event:value}));detail.textContent=data.records.length?pretty(data.records[0]):'Event not found.';}
   function render(){
     info.textContent=`${rows.length} events · ${follow?'following':'follow paused'}`;
@@ -31,5 +34,5 @@ export async function mount(root,ctx){
   }
   let debounce;search.addEventListener('input',()=>{clearTimeout(debounce);debounce=setTimeout(()=>load(true),300);});
   let tick=0;const timer=setInterval(()=>{tick++;if(follow&&Number(refresh.value)&&tick%Number(refresh.value)===0)load();},1000);
-  await load(true);return()=>{clearInterval(timer);clearTimeout(debounce);};
+  await Promise.all([load(true),running.refresh()]);return()=>{clearInterval(timer);clearTimeout(debounce);running.dispose();};
 }

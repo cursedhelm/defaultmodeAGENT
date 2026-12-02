@@ -5,6 +5,7 @@ Extracted from discord_bot.py to avoid circular imports (discord_bot imports spi
 so spike can't import discord_bot). Both pipelines now get identical context formatting.
 """
 
+import asyncio
 import re
 from datetime import datetime
 from pydantic import BaseModel, Field
@@ -156,9 +157,11 @@ def _observe_recalled_memories(bot, memories):
     return memories
 
 
-async def rerank_if_enabled(bot, candidate_memories, search_query, logger=None):
+async def rerank_if_enabled(bot, candidate_memories, search_query, logger=None, memory_index=None):
     """Shared reranking logic — wraps hippocampus reranking with threshold math.
 
+    memory_index supplies each candidate's live term bag; without it the
+    hippocampus derives bags from the memory text.
     Returns the (possibly reranked) memory list.
     """
     if not candidate_memories:
@@ -179,11 +182,20 @@ async def rerank_if_enabled(bot, candidate_memories, search_query, logger=None):
                 f"(bandwidth: {bandwidth}, amygdala: {bot.amygdala_response}%, "
                 f"influence: {mood_coeff * amygdala_scale:.3f})"
             )
+        term_bags = None
+        if memory_index is not None and hasattr(memory_index, 'term_bags'):
+            try:
+                term_bags = await asyncio.to_thread(
+                    memory_index.term_bags, [str(m[0]) for m in candidate_memories])
+            except Exception as exc:
+                if logger:
+                    logger.warning(f"Term bag lookup failed; using text-derived bags: {exc}")
         relevant = await hippocampus.rerank_memories(
             query=search_query,
             memories=candidate_memories,
             threshold=threshold,
-            blend_factor=config.persona.reranking_blend_factor
+            blend_factor=config.persona.reranking_blend_factor,
+            term_bags=term_bags,
         )
         if logger:
             logger.info(f"Found {len(relevant)} memories above threshold {threshold:.3f}")

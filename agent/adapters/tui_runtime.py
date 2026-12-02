@@ -223,7 +223,6 @@ class TUIRuntime:
         with config_scope(self.settings):
             from themer.background import start_theme_worker
             start_theme_worker(self, memory_index)
-            self.track_task(asyncio.create_task(self._api.warm_local_models()))
             await self.self_service.start()
             if self.settings.spike.enabled:
                 self._spike = SpikeProcessor(self, memory_index, self.cache.get_cache_dir("spike"))
@@ -272,3 +271,6 @@ class TUIRuntime:
 
     def update_api_top_p(self, top_p: float) -> None:
         self._api.update_api_top_p(top_p)
+
+    def update_api_thinking(self, value):
+        return self._api.update_api_thinking(value)

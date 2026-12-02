@@ -2,23 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import hashlib
-import json
-import os
-import subprocess
-import sys
 import time
 import uuid
-from collections import OrderedDict, deque, defaultdict
+from collections import OrderedDict, defaultdict
 
 from bot_config import config, config_scope
 from runtime_lease import RuntimeLease
 from scheduling import scheduler_for
 from tui import shared
-from tui.process_service import launch_command, read_pid, stop_process
+from tui.instances import InstanceManager
 from tui.embedding_service import EmbeddingServer
-from gui.web_editors import Conflict, Editors, atomic_write
+from gui.web_editors import Conflict, Editors
 
 
 class Events:
@@ -48,8 +43,9 @@ class Manager:
         self.events = Events(self.settings)
         self.operations = OrderedDict()
         self.tasks = set()
-        self.processes = {}
-        self.outputs = {}
+        # The same process owner as the TUI; this app's events follow it.
+        self.instances = InstanceManager(state=shared.STATE, paths=self.paths)
+        self.instances.subscribe(self._process_event)
         self.embedding = EmbeddingServer()
         self.embedding_owner = None
         self.environment = None
@@ -136,28 +132,26 @@ class Manager:
 
     async def models(self, agent, provider):
         settings = self.editors.settings(agent)
-        settings.providers.for_provider(provider)
-        with config_scope(settings):
-            models = await asyncio.to_thread(shared.get_models_for_api, provider)
+        models = await shared.models_for(settings, provider)
         return {'models': models, 'provider': provider,
                 'endpoint': settings.providers.for_provider(provider).api_base}
 
     async def scan_processes(self):
-        for path in self.paths.cache_dir.glob('*/bot.pid'):
-            try:
-                data = read_pid(path)
-                if not await asyncio.to_thread(shared.check_pid_running, data['pid']):
-                    continue
-                agent = path.parent.name
-                current = self.processes.get(agent)
-                if current is None or not current['running'] and current['pid'] != data['pid']:
-                    self.processes[agent] = {'agent': agent, **data, 'owned': False, 'running': True}
-            except (ValueError, OSError):
-                continue
+        await self.instances.scan_existing()
+
+    def _process_event(self, event, instance, line):
+        self.events.emit('process' if event == 'log' else 'runtime', agent=instance.bot_name)
+
+    def process_record(self, agent):
+        instance = self.instances.get(agent)
+        if instance is None:
+            return None
+        return {'agent': agent, 'pid': instance.pid, 'provider': instance.api, 'model': instance.model,
+                'owned': instance.external_pid is None, 'running': instance.running}
 
     def runtime(self, agent):
         session = self.environment.sessions.get(agent.casefold()) if self.environment else None
-        process = self.processes.get(agent)
+        process = self.process_record(agent)
         if session:
             runtime = session.runtime
             return {'state': session.state, 'host': 'local', 'connected': True,
@@ -169,12 +163,8 @@ class Manager:
         if agent.casefold() in self.connecting:
             return {'state': 'initializing', 'host': 'local', 'connected': False}
         if process and process['running']:
-            return {k: v for k, v in process.items() if k != 'process'} | {'state': 'running', 'host': 'discord'}
+            return process | {'state': 'running', 'host': 'discord'}
         return {'state': 'offline', 'host': None, 'connected': False}
-
-    def log(self, agent, text):
-        self.outputs.setdefault(agent, deque(maxlen=self.settings.process_log_lines)).append(text)
-        self.events.emit('process', agent=agent)
 
     async def launch(self, agent, request):
         async with self.lifecycle_locks[agent.casefold()]:
@@ -194,41 +184,18 @@ class Manager:
         instance = shared.BotInstance(agent, request.provider, request.model or settings.providers.for_provider(request.provider).model_name,
             dmn_api=request.dmn_provider, dmn_model='chronpression' if request.chronpression else request.dmn_model,
             reader_api=request.reader_provider, reader_model=request.reader_model)
-        with config_scope(settings):
-            command = launch_command(instance)
-        options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
-        process = await asyncio.create_subprocess_exec(*command, cwd=self.paths.root,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, **options)
-        record = {'agent': agent, 'pid': process.pid, 'provider': request.provider, 'model': instance.model,
-                  'owned': True, 'running': True, 'process': process}
-        self.processes[agent] = record
-        atomic_write(self.paths.bot_pid(agent), json.dumps({k: v for k, v in record.items() if k != 'process'}).encode())
-        async def observe():
-            decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-            try:
-                while chunk := await process.stdout.read(8192):
-                    self.log(agent, decoder.decode(chunk))
-                tail = decoder.decode(b'', final=True)
-                if tail:
-                    self.log(agent, tail)
-                await process.wait()
-            finally:
-                record['running'] = False
-                self.paths.bot_pid(agent).unlink(missing_ok=True)
-                self.log(agent, f'Exited: {process.returncode}')
-        self.track(observe())
+        await self.instances.start(instance, settings=settings)
         self.events.emit('runtime', agent=agent)
         return self.runtime(agent)
 
     async def stop_process(self, agent):
-        record = self.processes.get(agent)
-        if record and record['running']:
-            await stop_process(record['pid'], record.get('process'), lambda text: self.log(agent, text))
-            record['running'] = False
-            self.paths.bot_pid(agent).unlink(missing_ok=True)
+        await self.instances.stop(agent)
         self.events.emit('runtime', agent=agent)
         return self.runtime(agent)
+
+    def process_output(self, agent):
+        instance = self.instances.get(agent)
+        return list(instance.output) if instance else []
 
     async def connect(self, agent, request):
         async with self.lifecycle_locks[agent.casefold()]:
@@ -357,8 +324,7 @@ class Manager:
             for session in self.environment.sessions.values():
                 shared.STATE.unregister_live_context(session.runtime.agent_name)
             await self.environment.close()
-        await asyncio.gather(*(self.stop_process(agent) for agent, item in self.processes.items()
-                               if item['owned'] and item['running']), return_exceptions=True)
+        await self.instances.stop_all(owned_only=True)  # Never stop a bot this app did not start.
         await self.embedding.stop()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

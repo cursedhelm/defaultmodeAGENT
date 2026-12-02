@@ -1,98 +1,96 @@
-/* Mono: black on pink */
-$bg: #ffb6c1;
+/* Colours and sizes come from tui/theme.py (THEME), served as variables by ThemedApp. */
 
 /* Base */
-Screen {
-    background: $bg;
-    color: black;
-    scrollbar-background: black;
-    scrollbar-background-hover: black;
-    scrollbar-background-active: black;
-    scrollbar-color: $bg;
-    scrollbar-color-hover: $bg;
-    scrollbar-color-active: $bg;
-    scrollbar-corner-color: black;
+Screen { background: $bg; color: $fg; }
+/* Scrollbar styles are not inherited, so every widget takes them here (thumb $fg on track $bg). */
+* {
+    scrollbar-background: $bg;
+    scrollbar-background-hover: $bg;
+    scrollbar-background-active: $bg;
+    scrollbar-color: $fg;
+    scrollbar-color-hover: $fg;
+    scrollbar-color-active: $fg;
+    scrollbar-corner-color: $bg;
 }
-Static { color: black; }
-Label { color: black; }
+Static { color: $fg; }
+Label { color: $fg; }
 
 /* Header/Footer */
-Header { background: $bg; color: black; border: none; }
-Footer { background: $bg; color: black; border: none; height: auto; }
-FooterKey { background: $bg; color: black; border: none; }
-FooterKey > .footer-key--key { color: $bg; background: black; }
-FooterKey > .footer-key--description { color: black; background: $bg; }
-FooterKey:hover { color: black; background: $bg; }
+Header { background: $bg; color: $fg; border: none; }
+Footer { background: $bg; color: $fg; border: none; height: auto; }
+FooterKey { background: $bg; color: $fg; border: none; }
+FooterKey > .footer-key--key { color: $bg; background: $fg; }
+FooterKey > .footer-key--description { color: $fg; background: $bg; }
+FooterKey:hover { color: $fg; background: $bg; }
 
 /* Tabs */
 TabbedContent { height: 1fr; border: none; background: $bg; }
 ContentSwitcher { height: 1fr; border: none; background: $bg; }
 Tabs { background: $bg; height: 2; border: none; }
-Tab { background: $bg; color: black; border: none; margin: 0 1 0 0; }
-Tab:hover { background: $bg; color: black; border: none; }
-Tab.-active { background: black; color: $bg; }
-Tabs:focus Tab.-active { background: black; color: $bg; text-style: none; }
-Underline > .underline--bar { color: black; background: $bg; }
+Tab { background: $bg; color: $fg; border: none; margin: 0 1 0 0; }
+Tab:hover { background: $bg; color: $fg; border: none; }
+Tab.-active { background: $fg; color: $bg; }
+Tabs:focus Tab.-active { background: $fg; color: $bg; text-style: none; }
+Underline > .underline--bar { color: $fg; background: $bg; }
 TabPane { height: 1fr; padding: 1; border: none; background: $bg; }
 
 /* Buttons */
-Button { background: $bg; color: black; border: solid black; min-width: 10; height: 3; margin: 0 1 0 0; }
-Button:hover { background: $bg; color: black; border: solid black; }
-Button:focus { background: $bg; color: black; border: solid black; }
-Button:disabled { background: $bg; color: #888; border: solid #888; }
+Button { background: $bg; color: $fg; border: solid $fg; min-width: 10; height: 3; margin: 0 1 0 0; }
+Button:hover { background: $bg; color: $fg; border: solid $fg; }
+Button:focus { background: $bg; color: $fg; border: solid $fg; }
+Button:disabled { background: $bg; color: $muted; border: solid $muted; }
 
 /* Inputs */
-Input { background: $bg; color: black; border: solid black; margin: 0 1 0 0; }
-Input:focus { border: solid black; }
+Input { background: $bg; color: $fg; border: solid $fg; margin: 0 1 0 0; }
+Input:focus { border: solid $fg; }
 
-/* Selects — Textual 3.x: SelectOverlay inherits from OptionList;
-   theme generates $surface:#1e1e1e, $block-cursor-background:#0178d4 (blue),
-   $block-hover-background:#ffffff0c (transparent) — override all of them. */
-Select { background: $bg; color: black; margin: 0 1 0 0; height: auto; }
-SelectCurrent { background: $bg; color: black; }
-Select > SelectCurrent { border: solid black; background: $bg; }
-Select:focus > SelectCurrent { border: solid black; background: $bg; }
-SelectOverlay { background: $bg; color: black; border: solid black; }
-Select > SelectOverlay { background: $bg; color: black; border: solid black; }
-SelectOverlay > .option-list--option { color: black; background: $bg; }
-SelectOverlay > .option-list--option-highlighted { color: $bg; background: black; text-style: bold; }
-SelectOverlay > .option-list--option-hover { color: $bg; background: black; }
-SelectOverlay:focus > .option-list--option-highlighted { color: $bg; background: black; text-style: bold; }
+/* Selects: SelectOverlay inherits from OptionList. Textual's own cursor/hover colours
+   come from the registered palette theme (tui/theme.py, textual_theme). */
+Select { background: $bg; color: $fg; margin: 0 1 0 0; height: auto; }
+SelectCurrent { background: $bg; color: $fg; }
+Select > SelectCurrent { border: solid $fg; background: $bg; }
+Select:focus > SelectCurrent { border: solid $fg; background: $bg; }
+SelectOverlay { background: $bg; color: $fg; border: solid $fg; }
+Select > SelectOverlay { background: $bg; color: $fg; border: solid $fg; }
+SelectOverlay > .option-list--option { color: $fg; background: $bg; }
+SelectOverlay > .option-list--option-highlighted { color: $bg; background: $fg; text-style: bold; }
+SelectOverlay > .option-list--option-hover { color: $bg; background: $fg; }
+SelectOverlay:focus > .option-list--option-highlighted { color: $bg; background: $fg; text-style: bold; }
 
 /* OptionList — SelectOverlay is a subclass; style both so highlights/hover
    don't bleed through with dark-theme $block-cursor-background (blue). */
-OptionList { background: $bg; color: black; border: solid black; }
-OptionList > .option-list--option { color: black; background: $bg; }
-OptionList > .option-list--option-highlighted { color: $bg; background: black; text-style: bold; }
-OptionList > .option-list--option-hover { color: $bg; background: black; }
-OptionList:focus > .option-list--option-highlighted { color: $bg; background: black; text-style: bold; }
+OptionList { background: $bg; color: $fg; border: solid $fg; }
+OptionList > .option-list--option { color: $fg; background: $bg; }
+OptionList > .option-list--option-highlighted { color: $bg; background: $fg; text-style: bold; }
+OptionList > .option-list--option-hover { color: $bg; background: $fg; }
+OptionList:focus > .option-list--option-highlighted { color: $bg; background: $fg; text-style: bold; }
 
 /* Checkbox */
-Checkbox { margin: 0 1 0 0; border: none; background: $bg; color: black; }
-Checkbox > .toggle--button { color: black; background: $bg; }
-Checkbox.-on > .toggle--button { color: black; background: $bg; text-style: bold; }
-Checkbox > .toggle--label { color: black; background: $bg; }
+Checkbox { margin: 0 1 0 0; border: none; background: $bg; color: $fg; }
+Checkbox > .toggle--button { color: $fg; background: $bg; }
+Checkbox.-on > .toggle--button { color: $fg; background: $bg; text-style: bold; }
+Checkbox > .toggle--label { color: $fg; background: $bg; }
 Checkbox:focus { border: none; background: $bg; }
-Checkbox:focus > .toggle--label { color: $bg; background: black; text-style: bold; }
-Checkbox:focus > .toggle--button { color: black; background: $bg; }
+Checkbox:focus > .toggle--label { color: $bg; background: $fg; text-style: bold; }
+Checkbox:focus > .toggle--button { color: $fg; background: $bg; }
 
 /* ListView — Textual 3.x uses -highlight (single dash) and -hovered */
-ListView { background: $bg; border: solid black; }
-ListView:focus { border: solid black; }
-ListItem { background: $bg; color: black; }
-ListItem.-hovered { background: black; color: $bg; }
-ListItem.-highlight { background: black; color: $bg; }
-ListView:focus > ListItem.-highlight { background: black; color: $bg; }
+ListView { background: $bg; border: solid $fg; }
+ListView:focus { border: solid $fg; }
+ListItem { background: $bg; color: $fg; }
+ListItem.-hovered { background: $fg; color: $bg; }
+ListItem.-highlight { background: $fg; color: $bg; }
+ListView:focus > ListItem.-highlight { background: $fg; color: $bg; }
 
 /* TextArea */
-TextArea { background: $bg; color: black; border: solid black; }
-TextArea:focus { border: solid black; }
+TextArea { background: $bg; color: $fg; border: solid $fg; }
+TextArea:focus { border: solid $fg; }
 
 /* RichLog */
-RichLog { background: $bg; color: black; border: solid black; }
+RichLog { background: $bg; color: $fg; border: solid $fg; }
 
 /* ScrollableContainer */
-ScrollableContainer { background: $bg; border: solid black; }
+ScrollableContainer { background: $bg; border: solid $fg; }
 
 /* Containers */
 Horizontal { border: none; background: $bg; }
@@ -101,74 +99,70 @@ Vertical { border: none; background: $bg; }
 /* Status bar */
 #status-bar { height: 1; background: $bg; padding: 0 1; border: none; }
 #status-config { width: 1fr; }
+#theme-toggle { width: auto; margin-left: $gutter; }
+#theme-toggle:hover { text-style: bold; background: $subtle; }
 
 /* Console bar - captured stdout/stderr */
-#console-bar { height: 1; background: $bg; color: black; padding: 0 1; border: none; dock: bottom; }
+#console-bar { height: 1; background: $bg; color: $fg; padding: 0 1; border: none; dock: bottom; }
 
 /* === LaunchPage === */
 LaunchPage { height: 1fr; background: $bg; }
 #launch-root { height: 1fr; }
-#config-panel { width: 60%; padding-right: 1; border: none; }
-#instances-panel { width: 40%; padding-left: 1; border-left: solid black; }
-#instances-panel > Label { height: auto; margin-bottom: 1; }
-#no-instances-label { height: auto; }
-#instances-container { height: 1fr; border: none; }
-#launch-selectors { height: 1fr; min-height: 12; margin-bottom: 1; }
-.embedding-collapse { height: auto; background: $bg; color: black; border: solid black; padding: 0; margin: 0; }
-.embedding-collapse > CollapsibleTitle { background: $bg; color: black; padding: 0 1; text-style: bold; }
-.embedding-collapse > CollapsibleTitle:hover { background: black; color: $bg; }
-.embedding-collapse > CollapsibleTitle:focus { background: black; color: $bg; }
-.embedding-collapse > Contents { background: $bg; color: black; padding: 0 1 1 1; height: auto; }
-.embedding-collapse Label { height: auto; }
-.embedding-collapse Input { margin: 0; }
-.embedding-collapse Select { margin: 0; }
-.embedding-field-row { height: auto; }
-.embedding-field-row > Vertical { height: auto; }
-.embedding-provider { width: 17; margin-right: 1; }
-.embedding-model { width: 1fr; }
-.embedding-buttons { height: auto; margin-top: 1; }
-.embedding-buttons Button { min-width: 12; width: 1fr; margin: 0 1 0 0; }
-.embedding-buttons Button:last-of-type { margin-right: 0; }
-#embed-status { height: auto; }
-.launch-col { width: 1fr; height: 1fr; padding: 1; margin: 0 1 0 0; border: solid black; background: $bg; }
-.launch-col:last-of-type { margin-right: 0; }
-.launch-col > Label { height: auto; }
-.launch-col > ListView { height: 1fr; }
-.launch-col > Input { height: auto; margin: 0; }
-.section-label { margin-top: 1; }
-#launch-buttons { height: auto; margin-top: 1; }
-#launch-buttons Button { width: 1fr; margin: 0 1 0 0; }
+#config-panel { width: 1fr; border: none; }
+#launch-buttons { height: auto; margin: 1 0; }
+#launch-buttons AgentPicker { width: 2fr; margin-right: $gutter; }
+#launch-buttons Button { width: 1fr; margin: 0 $gutter 0 0; }
 #launch-buttons Button:last-of-type { margin-right: 0; }
-#bot-list { height: 1fr; }
-#api-list { height: 1fr; max-height: 8; }
-#model-list { height: 1fr; }
-#dmn-api-list { height: 1fr; max-height: 9; }
-#reader-api-list { height: 1fr; max-height: 9; }
-#dmn-model-list { height: 1fr; }
-#config-summary { height: auto; margin-bottom: 1; }
 
-/* === BotInstanceCard === */
-BotInstanceCard { height: auto; padding: 1; margin-bottom: 1; border: solid black; background: $bg; }
-BotInstanceCard .card-header { height: auto; }
-BotInstanceCard .card-title { width: 1fr; }
-BotInstanceCard .card-status { width: auto; margin: 0 1; }
-BotInstanceCard .card-btn { min-width: 6; height: auto; margin: 0 0 0 1; }
-BotInstanceCard .card-log { height: 0; display: none; margin-top: 1; }
-BotInstanceCard.expanded .card-log { height: 12; display: block; }
+/* === Model role cards: one layout for Chat, Embedding, DMN and Reader === */
+#role-grid { grid-size: 2; grid-gutter: 0 $gutter; height: auto; grid-rows: auto; }
+.role-card { height: auto; padding: 0 $card-padding; border: solid $fg; border-title-style: bold; background: $bg; }
+.role-row { height: auto; }
+.role-row > Input { width: 1fr; margin: 0 1 0 0; }
+.role-row > Input:last-of-type { margin-right: 0; }
+.role-provider { width: 2fr; min-width: $provider-min-width; margin-right: 1; }
+.role-card SelectCurrent #label { text-wrap: nowrap; text-overflow: ellipsis; }
+.role-model-select { width: 3fr; }
+.role-row > .role-model { width: 3fr; }
+.role-row > .role-base { width: 2fr; }
+.role-actions { margin: 0; }
+.role-check, .role-action { min-width: $button-min-width; width: auto; margin-right: 1; }
+/* Status lines everywhere: one row, cut with an ellipsis. */
+.status-line { width: 1fr; height: $status-height; text-overflow: ellipsis; text-wrap: nowrap; }
 
-/* === LogsPage === */
+/* === Running agents: AgentCards in a RunningAgents column (Logs) === */
+.running-agents { height: auto; padding: 0 $card-padding; border: solid $fg; border-title-style: bold; overflow-y: auto; }
+#log-running.running-agents { height: 1fr; }
+.running-none { height: auto; }
+.agent-card { height: auto; padding: 0 $card-padding; margin-bottom: 1; border: solid $fg; background: $bg; }
+.agent-card .card-header { height: auto; }
+.agent-card .card-title { width: 1fr; padding-top: 1; }
+.agent-card .card-status { width: auto; margin: 0 1; padding-top: 1; }
+.agent-card .card-btn { min-width: 8; height: auto; margin: 0 0 0 1; }
+.agent-card .card-ticker { margin-bottom: 1; }
+.agent-card .card-log { height: 0; display: none; margin-top: 1; }
+.agent-card.expanded .card-log { height: $log-height; display: block; }
+
+/* === LogsPage: events for one agent (main) beside every launched agent's ticker (side) === */
 LogsPage { height: 1fr; background: $bg; }
-#log-controls { height: auto; margin-bottom: 1; }
-#log-search { width: 1fr; }
+#log-root { height: 1fr; }
+#log-main { width: $main-width; height: 1fr; margin-right: $gutter; }
+#log-running { width: $side-width; height: 1fr; }
+#log-controls { height: 3; margin-bottom: 1; }
+#log-controls Select { width: 1fr; }
+#log-controls Input { width: 2fr; }
+#log-controls Button { width: 10; min-width: $button-min-width; }
 #log-refresh-interval { width: 12; }
-#log-status-bar { height: auto; margin-bottom: 1; }
-#log-status { color: black; }
-#log-viewer { height: 1fr; background: black; color: white; border: solid black; }
+#log-status-bar { height: $status-height; margin-bottom: 1; }
+#log-status { color: $fg; }
+#log-viewer { height: 2fr; background: $fg; color: $bg; border: solid $fg; }
+#log-detail-controls { height: 3; }
+#log-details { height: 1fr; }
 
 /* === PromptsPage === */
 PromptsPage { height: 1fr; background: $bg; }
 #prompt-root { height: 1fr; }
-.prompt-sidebar { width: 26; height: 1fr; padding: 1; margin-right: 1; border: solid black; background: $bg; }
+.prompt-sidebar { width: 26; height: 1fr; padding: 1; margin-right: 1; border: solid $fg; background: $bg; }
 .prompt-sidebar Select { margin: 0 0 1 0; width: 100%; }
 .prompt-sidebar Button { margin: 0 0 1 0; width: 100%; }
 .prompt-sidebar Input { margin: 0 0 1 0; width: 100%; }
@@ -179,18 +173,18 @@ PromptsPage { height: 1fr; background: $bg; }
 .editor-pane:last-of-type { padding-right: 0; }
 .editor-pane Label { height: auto; margin-bottom: 1; }
 .editor-pane TextArea { height: 1fr; }
-#validation-results { height: auto; max-height: 6; margin-top: 1; padding: 1; background: $bg; border: solid black; }
+#validation-results { height: auto; max-height: 6; margin-top: 1; padding: 1; background: $bg; border: solid $fg; }
 
 /* === MemoryPage === */
 MemoryPage { height: 1fr; background: $bg; }
 #memory-controls { height: auto; margin-bottom: 1; }
 #memory-search { height: auto; margin-bottom: 1; }
-#find-replace-section { height: auto; margin-bottom: 1; padding: 1; background: $bg; border: solid black; }
+#find-replace-section { height: auto; margin-bottom: 1; padding: 1; background: $bg; border: solid $fg; }
 #fr-find { width: 16; }
 #fr-replace { width: 16; }
 #fr-status { width: auto; margin: 0; }
 #memory-stats { height: auto; margin-bottom: 1; }
-.memory-item { height: auto; padding: 1; margin-bottom: 1; border: solid black; background: $bg; }
+.memory-item { height: auto; padding: 1; margin-bottom: 1; border: solid $fg; background: $bg; }
 .memory-item Label { height: auto; }
 .memory-item Static { height: auto; margin: 1 0; }
 .memory-item Button { margin: 0; min-width: 8; }
@@ -210,24 +204,24 @@ VizPage { height: 1fr; background: $bg; }
 #viz-controls Checkbox { margin: 0 1 0 0; }
 #viz-status { height: auto; margin-bottom: 1; }
 #viz-main { height: 1fr; }
-#viz-canvas { width: 65%; height: 1fr; border: solid black; background: $bg; overflow: hidden hidden; }
+#viz-canvas { width: 65%; height: 1fr; border: solid $fg; background: $bg; overflow: hidden hidden; }
 #viz-content { height: 1fr; width: 1fr; padding: 0; overflow: hidden hidden; }
-#viz-canvas:focus { border: solid black; }
-#viz-detail-panel { width: 35%; height: 1fr; padding-left: 1; border-left: solid black; }
+#viz-canvas:focus { border: solid $fg; }
+#viz-detail-panel { width: 35%; height: 1fr; padding-left: 1; border-left: solid $fg; }
 #viz-detail-header { height: auto; margin-bottom: 1; }
-#viz-detail-scroll { height: 40%; border: solid black; margin-bottom: 1; }
+#viz-detail-scroll { height: 40%; border: solid $fg; margin-bottom: 1; }
 #viz-detail-content { height: auto; padding: 1; }
 #viz-conn-header { height: auto; margin-bottom: 1; }
-#viz-conn-scroll { height: 1fr; border: solid black; }
+#viz-conn-scroll { height: 1fr; border: solid $fg; }
 #viz-connections { height: auto; padding: 1; }
-.viz-conn-item { height: auto; padding: 1; margin-bottom: 1; border: solid black; background: $bg; }
+.viz-conn-item { height: auto; padding: 1; margin-bottom: 1; border: solid $fg; background: $bg; }
 .viz-conn-item Label { height: auto; }
 .viz-conn-item Static { height: auto; margin-top: 1; }
 
 /* === ChatPage === */
 ChatPage { height: 1fr; background: $bg; }
 #chat-root { height: 1fr; }
-#chat-sidebar { width: 32; height: 1fr; padding: 1; border-right: solid black; }
+#chat-sidebar { width: 32; height: 1fr; padding: 1; border-right: solid $fg; }
 #chat-sidebar Label { height: auto; margin-bottom: 0; }
 #chat-bot-list { height: 1fr; margin-bottom: 1; }
 #chat-api-list { height: 1fr; margin-bottom: 1; }
@@ -255,18 +249,18 @@ ChatPage { height: 1fr; background: $bg; }
 /* === ConfigPage === */
 ConfigPage { height: 1fr; background: $bg; }
 #cfg-root { height: 1fr; }
-.cfg-sidebar { width: 26; height: 1fr; padding: 1; margin-right: 1; border: solid black; background: $bg; }
+.cfg-sidebar { width: 26; height: 1fr; padding: 1; margin-right: 1; border: solid $fg; background: $bg; }
 .cfg-sidebar Select { width: 100%; margin-bottom: 1; }
 .cfg-sidebar Button { width: 100%; margin-bottom: 1; }
 .cfg-bot-status { height: auto; margin-bottom: 1; }
-.cfg-hint { height: auto; color: #888888; }
+.cfg-hint { height: auto; color: $muted; }
 .cfg-main { width: 1fr; height: 1fr; background: $bg; }
 #cfg-tabs { height: 1fr; }
 .cfg-actions { height: auto; margin-top: 1; align: left middle; }
 .cfg-actions Button { margin-right: 1; }
 .cfg-actions Label { width: auto; content-align: left middle; }
 .cfg-field-row { height: auto; padding: 0 0 1 0; align: left middle; }
-.cfg-overridden { background: #ffd0d8; }
+.cfg-overridden { background: $surface; }
 .cfg-field-label { width: 40%; height: auto; content-align: left middle; }
 .cfg-field-control { width: 30%; height: auto; }
 .cfg-field-control.cfg-field-switch { width: auto; margin-left: 1; }

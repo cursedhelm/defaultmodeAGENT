@@ -8,9 +8,9 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Checkbox, Input, Label, ListView, RichLog, Select
 
+from tui.widgets import SelectableItem
 from tui.shared import (
     PATHS, STATE, SUPPORTED_APIS,
-    SelectableItem,
     check_api_available,
     discover_bots,
     get_default_model,

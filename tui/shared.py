@@ -4,7 +4,7 @@ import os, sys, io, re, math, string, pickle, subprocess, contextlib, hashlib, j
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Callable
-from collections import defaultdict
+from collections import defaultdict, deque
 import numpy as np
 
 from dotenv import load_dotenv
@@ -20,8 +20,6 @@ SUPPORTED_APIS = list(PROVIDER_TOOL_STYLE.keys())
 
 import yaml
 from pydantic import BaseModel, Field, ConfigDict
-from textual.app import ComposeResult
-from textual.widgets import Label, ListItem
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -64,6 +62,8 @@ class BotInstance:
     running: bool = False
     worker: Optional[Any] = None
     external_pid: Optional[int] = None   # set for processes detected on TUI startup
+    # Process output, kept here rather than in a widget so any view (Launch, Logs, web) can show it.
+    output: deque = field(default_factory=lambda: deque(maxlen=2000), repr=False)
 
     @property
     def instance_id(self) -> str:
@@ -470,6 +470,40 @@ def get_models_for_api(api: str) -> list[str]:
         return MODEL_LISTERS.get(api, lambda: [])()
 
 
+class ModelCheck(BaseModel):
+    """Result of checking a provider endpoint for a model; ``available`` is None when nothing is listed."""
+    available: bool | None
+    models: list[str] = Field(default_factory=list)
+    message: str
+
+
+async def models_for(settings, provider: str, endpoint: str | None = None) -> list[str]:
+    """Models at this provider and endpoint, using one agent's settings (not the global defaults)."""
+    import asyncio
+    from bot_config import config_scope
+    scoped = settings.model_copy(deep=True)
+    if endpoint is not None:
+        scoped.providers.for_provider(provider).api_base = endpoint.strip() or None
+
+    def lookup():
+        with config_scope(scoped):
+            return get_models_for_api(provider)
+
+    return await asyncio.to_thread(lookup)
+
+
+async def check_model(settings, provider: str, model: str, endpoint: str | None = None) -> dict:
+    """Reachability and model presence; a provider that lists nothing accepts a typed model."""
+    models = await models_for(settings, provider, endpoint)
+    if not models:
+        result = ModelCheck(available=None, message="none listed; typed model is sent as-is")
+    elif model and model not in models:
+        result = ModelCheck(available=False, models=models, message=f"{model} not listed ({len(models)} models)")
+    else:
+        result = ModelCheck(available=True, models=models, message=f"ok · {len(models)} models")
+    return result.model_dump()
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # PROMPT VALIDATION
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -855,10 +889,6 @@ def reduce_dimensions_sparse(sparse: Any, method: str = "pca") -> np.ndarray:
     return PCA(n_components=2, random_state=42).fit_transform(reduced)
 
 
-def reduce_dimensions(vectors: Any, method: str = "pca") -> np.ndarray:
-    return reduce_dimensions_sparse(vectors, method)
-
-
 # ─── Viz coord cache ──────────────────────────────────────────────────────────
 
 def _viz_cache_dir(bot_name: str) -> Path:
@@ -1022,144 +1052,71 @@ def find_connections(
     return result[:top_k]
 
 
-def render_ascii_viz(nodes: List[VizNode], width: int = 60, height: int = 20,
-                     selected_idx: int = -1, connections: List[int] = None) -> str:
-    """Render nodes as ASCII visualization."""
-    if not nodes:
-        return "╔" + "═" * width + "╗\n" + \
-               ("║" + " " * width + "║\n") * height + \
-               "╚" + "═" * width + "╝\n[dim]no data[/dim]"
-
-    connections = connections or []
-
-    grid = [[" " for _ in range(width)] for _ in range(height)]
-    node_positions = {}
-
-    xs = [n.x for n in nodes]
-    ys = [n.y for n in nodes]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-
-    range_x = max(max_x - min_x, 0.001)
-    range_y = max(max_y - min_y, 0.001)
-
-    for i, node in enumerate(nodes):
-        gx = int((node.x - min_x) / range_x * (width - 2)) + 1
-        gy = int((node.y - min_y) / range_y * (height - 2)) + 1
-        gx = max(1, min(width - 2, gx))
-        gy = max(1, min(height - 2, gy))
-        node.grid_x = gx
-        node.grid_y = gy
-
-        for offset in range(10):
-            for dx, dy in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)]:
-                test_x = gx + dx * offset
-                test_y = gy + dy * offset
-                if 1 <= test_x < width - 1 and 1 <= test_y < height - 1:
-                    if (test_x, test_y) not in node_positions:
-                        node.grid_x = test_x
-                        node.grid_y = test_y
-                        node_positions[(test_x, test_y)] = i
-                        break
-            else:
-                continue
-            break
-
-    if selected_idx >= 0 and selected_idx < len(nodes) and connections:
-        sel_node = nodes[selected_idx]
-        for conn_mid in connections:
-            for i, node in enumerate(nodes):
-                if node.mid == conn_mid:
-                    _draw_line(grid, sel_node.grid_x, sel_node.grid_y,
-                              node.grid_x, node.grid_y, width, height)
-                    break
-
-    for i, node in enumerate(nodes):
-        gx, gy = node.grid_x, node.grid_y
-        if i == selected_idx:
-            char = "◉"
-            color = "bold"
-        elif node.mid in connections:
-            char = "◎"
-            color = "bold"
-        elif node.score > 0.7:
-            char = "●"
-            color = "bold"
-        elif node.score > 0.3:
-            char = "○"
-            color = ""
-        else:
-            char = "·"
-            color = "dim"
-        if color:
-            grid[gy][gx] = f"[{color}]{char}[/{color}]"
-        else:
-            grid[gy][gx] = char
-
-    lines = ["╔" + "═" * width + "╗"]
-    for row in grid:
-        lines.append("║" + "".join(row) + "║")
-    lines.append("╚" + "═" * width + "╝")
-
-    legend = "[bold]●[/bold] high  ○ mid  [dim]·[/dim] low  "
-    legend += "[bold]◉[/bold] selected  [bold]◎[/bold] connected  "
-    legend += f"[dim][{len(nodes)} nodes][/dim]"
-    lines.append(legend)
-
-    return "\n".join(lines)
+# Edge routing for the viz map. Each cell accumulates a mask of the sides it
+# connects to; the mask picks the glyph, so edges sharing a run merge into one
+# trunk with junctions instead of overwriting each other.
+_EDGE_N, _EDGE_E, _EDGE_S, _EDGE_W = 1, 2, 4, 8
+_EDGE_GLYPHS = {
+    _EDGE_N | _EDGE_S: "│", _EDGE_E | _EDGE_W: "─",
+    _EDGE_S | _EDGE_E: "╭", _EDGE_S | _EDGE_W: "╮",
+    _EDGE_N | _EDGE_E: "╰", _EDGE_N | _EDGE_W: "╯",
+    _EDGE_N | _EDGE_S | _EDGE_E: "├", _EDGE_N | _EDGE_S | _EDGE_W: "┤",
+    _EDGE_E | _EDGE_W | _EDGE_S: "┬", _EDGE_E | _EDGE_W | _EDGE_N: "┴",
+    _EDGE_N | _EDGE_E | _EDGE_S | _EDGE_W: "┼",
+    _EDGE_N: "│", _EDGE_S: "│", _EDGE_E: "─", _EDGE_W: "─",
+}
+_EDGE_WEAK_GLYPHS = {
+    _EDGE_N | _EDGE_S: "┆", _EDGE_E | _EDGE_W: "┄",
+    _EDGE_N: "┆", _EDGE_S: "┆", _EDGE_E: "┄", _EDGE_W: "┄",
+}
+# Background glyphs an edge may draw over; node glyphs are never covered.
+_EDGE_OVERWRITABLE = {" ", "░", "▒", "▓", "█", "·", "∘"}
 
 
-def _draw_line(grid: List[List[str]], x1: int, y1: int, x2: int, y2: int, width: int, height: int):
-    """Draw line between two points using box-drawing characters."""
-    dx = x2 - x1
-    dy = y2 - y1
-    steps = max(abs(dx), abs(dy))
-    if steps == 0:
-        return
+def _route_edges(
+    grid: List[List[str]],
+    origin: Tuple[int, int],
+    targets: List[Tuple[int, int, bool]],
+    width: int,
+    height: int,
+) -> None:
+    """Draw rounded dendrogram edges from ``origin`` to each ``(x, y, weak)``.
 
-    x_inc = dx / steps
-    y_inc = dy / steps
+    Each edge runs vertically out of the origin to the target's row, then
+    horizontally into the target, so edges heading the same way share a
+    trunk. A cell is drawn dashed only when every edge through it is weak.
+    Endpoints are left untouched for the caller to stamp.
+    """
+    masks: Dict[Tuple[int, int], int] = {}
+    weak_cells: Dict[Tuple[int, int], bool] = {}
 
-    if abs(dx) > abs(dy) * 2:
-        char = "─"
-    elif abs(dy) > abs(dx) * 2:
-        char = "│"
-    elif (dx > 0 and dy > 0) or (dx < 0 and dy < 0):
-        char = "╲"
-    else:
-        char = "╱"
+    def link(a: Tuple[int, int], b: Tuple[int, int], side_a: int, side_b: int, weak: bool) -> None:
+        for cell, side in ((a, side_a), (b, side_b)):
+            masks[cell] = masks.get(cell, 0) | side
+            weak_cells[cell] = weak_cells.get(cell, True) and weak
 
-    _density = {"░", "▒", "▓", "█", "·", "∘"}
-    _lines = {"─", "│", "╲", "╱"}
+    ox, oy = origin
+    for tx, ty, weak in targets:
+        if (tx, ty) == (ox, oy):
+            continue
+        step = 1 if ty > oy else -1
+        for y in range(oy, ty, step):
+            link((ox, y), (ox, y + step),
+                 _EDGE_S if step > 0 else _EDGE_N,
+                 _EDGE_N if step > 0 else _EDGE_S, weak)
+        step = 1 if tx > ox else -1
+        for x in range(ox, tx, step):
+            link((x, ty), (x + step, ty),
+                 _EDGE_E if step > 0 else _EDGE_W,
+                 _EDGE_W if step > 0 else _EDGE_E, weak)
 
-    x, y = float(x1), float(y1)
-    for _ in range(steps):
-        ix, iy = int(round(x)), int(round(y))
-        if 0 <= ix < width and 0 <= iy < height:
-            cur = grid[iy][ix]
-            is_braille = len(cur) == 1 and 0x2800 <= ord(cur) <= 0x28FF
-            if cur == " " or cur in _density or is_braille:
-                grid[iy][ix] = char
-            elif cur in _lines and cur != char:
-                grid[iy][ix] = "┼"
-        x += x_inc
-        y += y_inc
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# SHARED WIDGETS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-class SelectableItem(ListItem):
-    def __init__(self, label: str, value: str, subtitle: str = "", available: bool = True):
-        super().__init__()
-        self.label, self.value, self.subtitle, self.available = label, value, subtitle, available
-
-    def compose(self) -> ComposeResult:
-        from rich.markup import escape as _esc
-        status = "✓" if self.available else "✗"
-        marker = f"[bold]{status}[/bold]" if self.available else f"[dim]{status}[/dim]"
-        t = f"{marker} [bold]{_esc(self.label)}[/bold]"
-        if self.subtitle:
-            t += f"  [dim]{_esc(self.subtitle)}[/dim]"
-        yield Label(t)
+    endpoints = {origin} | {(tx, ty) for tx, ty, _ in targets}
+    for (x, y), mask in masks.items():
+        if (x, y) in endpoints or not (0 <= x < width and 0 <= y < height):
+            continue
+        cur = grid[y][x]
+        is_braille = len(cur) == 1 and 0x2800 <= ord(cur) <= 0x28FF
+        if cur not in _EDGE_OVERWRITABLE and not is_braille:
+            continue
+        glyph = _EDGE_WEAK_GLYPHS.get(mask) if weak_cells[(x, y)] else None
+        grid[y][x] = glyph or _EDGE_GLYPHS[mask]

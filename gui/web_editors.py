@@ -4,10 +4,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import pickle
 import re
-import tempfile
 import threading
 from collections import defaultdict
 from contextlib import closing
@@ -15,34 +13,14 @@ from pathlib import Path
 
 import yaml
 
-from bot_config import BotConfig, PromptSchema, _merge_config, apply_embedding_profile, config_for_agent
+from bot_config import BotConfig, PromptSchema, config_for_agent
 from runtime_lease import RuntimeLease
 from tui import shared
-
-SECRETS = {'api_key', 'discord_token', 'github_token', 'notion_api_key', 'authorization'}
-
+from config_edits import (SECRETS, AgentOverrides, ConfigConflict, OverrideChange,  # noqa: F401
+                          atomic_write, public, reject_secrets)
 
 class Conflict(ValueError):
     pass
-
-
-def public(value):
-    if isinstance(value, dict):
-        return {k: public(v) for k, v in value.items() if k.casefold() not in SECRETS}
-    if isinstance(value, (list, tuple, set)):
-        return [public(v) for v in value]
-    return value
-
-
-def reject_secrets(value):
-    if isinstance(value, dict):
-        if any(k.casefold() in SECRETS for k in value):
-            raise ValueError('Credentials belong in .env')
-        for child in value.values():
-            reject_secrets(child)
-    elif isinstance(value, list):
-        for child in value:
-            reject_secrets(child)
 
 
 def revision(*paths):
@@ -51,19 +29,6 @@ def revision(*paths):
         digest.update(path.read_bytes() if path.exists() else b'')
         digest.update(b'\0')
     return digest.hexdigest()
-
-
-def atomic_write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.web-', suffix='.tmp', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 def public_schema():
@@ -76,31 +41,6 @@ def public_schema():
                     node['required'].remove(key)
     schema['properties']['web']['readOnly'] = True
     return schema
-
-
-def validate_keys(value, schema, root):
-    if '$ref' in schema:
-        schema = root['$defs'][schema['$ref'].split('/')[-1]]
-    for choice in schema.get('anyOf', []):
-        if choice.get('type') == 'object' or '$ref' in choice:
-            schema = choice
-            if '$ref' in schema:
-                schema = root['$defs'][schema['$ref'].split('/')[-1]]
-            break
-    if isinstance(value, dict):
-        properties = schema.get('properties')
-        if properties is not None:
-            unknown = set(value) - set(properties)
-            if unknown:
-                raise ValueError('Unknown configuration fields: ' + ', '.join(sorted(unknown)))
-            for key, child in value.items():
-                validate_keys(child, properties[key], root)
-        elif isinstance(schema.get('additionalProperties'), dict):
-            for child in value.values():
-                validate_keys(child, schema['additionalProperties'], root)
-    elif isinstance(value, list):
-        for child in value:
-            validate_keys(child, schema.get('items', {}), root)
 
 
 class Editors:
@@ -116,62 +56,39 @@ class Editors:
             raise FileNotFoundError('Unknown agent profile')
         return name
 
-    def config_path(self, name):
+    def store(self, name):
         self.agent(name)
-        return self.paths.cache_dir / name / 'config_overrides.json'
+        return AgentOverrides(name, self.paths.cache_dir)
+
+    def config_path(self, name):
+        return self.store(name).path
 
     def settings(self, name):
-        self.agent(name)
         # Production uses the same isolated snapshot hook as the TUI runtime.
         if self.paths.root == shared.PATHS.root:
+            self.agent(name)
             return config_for_agent(name)
-        values = BotConfig().model_dump()
-        _merge_config(values, self.overrides(name))
-        settings = BotConfig.model_validate(values)
-        apply_embedding_profile(settings)
-        return settings
+        return self.store(name).settings()
 
     def overrides(self, name):
-        path = self.config_path(name)
-        return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        return self.store(name).read()
 
     def config(self, name):
         with self._locks[name.casefold()]:
-            return {'revision': revision(self.config_path(name)),
+            return {'revision': self.store(name).revision(),
                     'defaults': public(BotConfig().model_dump(mode='json')),
                     'overrides': public(self.overrides(name)),
                     'effective': public(self.settings(name).model_dump(mode='json'))}
 
     def update_config(self, name, request):
         with self._locks[name.casefold()]:
-            path = self.config_path(name)
-            if revision(path) != request.revision:
-                raise Conflict('Configuration changed; reload before saving')
-            reject_secrets(request.patch)
             if 'web' in request.patch or any(field.split('.')[0] == 'web' for field in request.reset):
                 raise ValueError('Application defaults are configured in bot_config.py, outside per-agent overrides')
-            schema = public_schema()
-            validate_keys(request.patch, schema, schema)
-            values = self.overrides(name)
-            for field in request.reset:
-                parts = field.split('.')
-                if any(part.casefold() in SECRETS for part in parts):
-                    raise ValueError('Credentials are not editable here')
-                target = values
-                for part in parts[:-1]:
-                    target = target.get(part, {})
-                target.pop(parts[-1], None)
-            def merge(target, patch):
-                for key, value in patch.items():
-                    if isinstance(value, dict) and isinstance(target.get(key), dict):
-                        merge(target[key], value)
-                    else:
-                        target[key] = copy.deepcopy(value)
-            merge(values, request.patch)
-            effective = BotConfig().model_dump()
-            _merge_config(effective, values)
-            BotConfig.model_validate(effective)
-            atomic_write(path, (json.dumps(values, indent=2, ensure_ascii=False) + '\n').encode())
+            try:
+                self.store(name).apply(OverrideChange(patch=request.patch, reset=request.reset,
+                                                      expected_revision=request.revision))
+            except ConfigConflict as error:
+                raise Conflict(str(error)) from error
             return self.config(name)
 
     def prompt_paths(self, name):

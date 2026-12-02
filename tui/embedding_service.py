@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import subprocess
@@ -11,6 +10,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 from bot_config import EmbeddingConfig, config
+from config_edits import AgentOverrides, OverrideChange
 from embedder.embedding_preparation import embedding_model_limit
 
 
@@ -25,27 +25,20 @@ def provider_profile(provider: str) -> EmbeddingConfig:
     profile = preferred_profile() if provider == 'llama-server' else EmbeddingConfig(
         enabled=True, provider=provider, model='', dimensions=None,
         api_base=settings.api_base or ('https://api.openai.com/v1' if provider == 'openai' else ''),
-        max_embed_tokens=160 if provider == 'ollama' else 2048)
+        max_embed_tokens=2048)
     return profile.model_copy(update={
         'model': settings.embedding_model or profile.model,
         'api_base': settings.embedding_api_base or profile.api_base})
 
 
 def load_profile(cache_dir: Path, bot_name: str) -> EmbeddingConfig:
-    path = cache_dir / bot_name / 'config_overrides.json'
-    values = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    values = AgentOverrides(bot_name, cache_dir).read()
     return EmbeddingConfig.model_validate(values['embedding']) if 'embedding' in values else preferred_profile()
 
 
 def save_profile(cache_dir: Path, bot_name: str, profile: EmbeddingConfig) -> None:
     validate_endpoint(profile.api_base)
-    path = cache_dir / bot_name / 'config_overrides.json'
-    values = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-    values['embedding'] = profile.model_dump(mode='json')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.embedding.tmp')
-    temporary.write_text(json.dumps(values, indent=2), encoding='utf-8')
-    temporary.replace(path)
+    AgentOverrides(bot_name, cache_dir).apply(OverrideChange(patch={'embedding': profile.model_dump(mode='json')}))
 
 
 def validate_endpoint(base: str):
@@ -145,13 +138,17 @@ async def check_profile(profile: EmbeddingConfig) -> dict:
         if advertised and profile.model not in advertised:
             return {'available': False, 'models': models,
                     'message': 'Selected model is not advertised here; choose a model from the list.'}
-        async with session.post(base + '/embeddings', json={
-            'model': profile.model, 'input': ['embedding availability check', 'second embedding check']}) as response:
-            if response.status != 200:
-                raise RuntimeError(f'Embedding request failed ({response.status}): {(await response.text())[:500]}')
-            result = await response.json()
+        probe = ['embedding availability check', 'second embedding check']
+        if profile.provider == 'ollama':
+            # Same native route and placement as the agent, so a check never reloads it onto the GPU.
+            from api_client import ollama_embed
+            vectors = await ollama_embed(profile.model, probe, profile.api_base)
+        else:
+            async with session.post(base + '/embeddings', json={'model': profile.model, 'input': probe}) as response:
+                if response.status != 200:
+                    raise RuntimeError(f'Embedding request failed ({response.status}): {(await response.text())[:500]}')
+                vectors = [item['embedding'] for item in (await response.json()).get('data', [])]
     import math
-    vectors = [item['embedding'] for item in result.get('data', [])]
     if len(vectors) != 2 or not vectors[0] or any(len(v) != len(vectors[0]) for v in vectors):
         raise ValueError('Server returned invalid embedding dimensions or batch count')
     if any(not all(math.isfinite(float(x)) for x in vector) or not any(vector) for vector in vectors):

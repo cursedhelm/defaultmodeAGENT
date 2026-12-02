@@ -6,8 +6,7 @@ from dataclasses import asdict
 
 import numpy as np
 from bot_config import config_scope
-from tui import shared
-from tui.viz_graph import resolve_graph
+from tui.viz_graph import project, resolve_graph
 
 
 class Visualization:
@@ -25,14 +24,7 @@ class Visualization:
             def calculate():
                 with config_scope(self.editors.settings(agent)):
                     graph = resolve_graph(agent, force_source_reload=refresh) if refresh or agent not in self.graphs else self.graphs[agent]
-                    ids = graph.memory_ids.tolist()
-                    cached = None if rebuild else shared.load_viz_cache(agent, method, ids, graph.source_key)
-                    if cached is None:
-                        coords = shared.reduce_dimensions_sparse(graph.sparse, method)
-                        shared.save_viz_cache(agent, method, ids, coords, graph.raw_magnitudes, graph.source_key)
-                    else:
-                        coords = cached[0]
-                    return graph, np.nan_to_num(coords).tolist()
+                    return graph, np.nan_to_num(project(graph, method, rebuild=rebuild).coords).tolist()
             graph, coords = await asyncio.to_thread(calculate)
             self.graphs[agent] = graph
             self.projections[(agent, method)] = coords
