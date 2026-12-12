@@ -1,149 +1,124 @@
-# Discord Bot Commands
+# Commands
 
-## Command Permissions
+Every host shares one command catalog and permission policy (`agent/agent_commands.py`).
+How you type a command depends on where you are:
 
-| Command | Description | Admin | Ally | General |
-|---------|-------------|-------|------|---------|
-| `!summarize` | Summarize the last n messages in a specified channel and send to DM | ✓ | ✓ | ✓ |
-| `!ask_repo` | RAG GitHub repo chat | ✓ | ✓ | ✓ |
-| `!repo_file_chat` | Chat about a specific file in a GitHub repository | ✓ | ✓ | ✓ |
-| `!analyze_file` | Analyze an uploaded file | ✓ | ✓ | ✓ |
-| `!add_memory` | Add a memory to the bot's memory system | ✓ | ✓ | ✗ |
-| `!index_repo` | Index GitHub repository contents, list files, or check status | ✓ | ✓ | ✗ |
-| `!reranking` | Control hippocampus memory reranking | ✓ | ✓ | ✗ |
-| `!clear_memories` | Clear all stored memories for the user | ✓ | ✓ | ✗ |
-| `!attention` | Enable/disable attention trigger responses | ✓ | ✓ | ✗ |
-| `!kill` | Gracefully terminate API processing | ✓ | ✗ | ✗ |
-| `!resume` | Resume API processing | ✓ | ✗ | ✗ |
-| `!get_logs [all\|bot\|api]` | Download recent bot/API logs | ✓ | ✗ | ✗ |
-| `!dmn` | Control DMN processor | ✓ | ✗ | ✗ |
-| `!reader` | Control READER and inspect book progress | ✓ | ✗ | ✗ |
-| `!mentions` | Toggle mention conversion state | ✓ | ✗ | ✗ |
-| `!persona` | Set or get AI's amygdala arousal | ✓ | ✗ | ✗ |
-| `!search_memories` | Search through stored memories | ✓ | ✗ | ✗ |
+| Where | Form |
+|---|---|
+| Discord | `!name args` (or `@agent !name args`), or the slash command `/name` |
+| Local rooms (TUI, web) and the `dmn` CLI | `/name args` in a single-agent room, `/agent HANDLE name args` or `@HANDLE !name args` otherwise |
 
-## Command Details
+On Discord, `/persona`, `/think`, `/attention`, `/spike`, `/mentions` and `/reranking`
+have typed options, and `/todo` has subcommands. Every other command is registered
+as `/name` with a single `arguments` field. Replies to these slash commands are
+visible only to you.
+In local rooms the person at the terminal is the operator and may run any command.
+Results go to a private command log, not the shared room history.
 
-### General Commands (Available to All Users)
+## Permissions
 
-#### `!summarize <channel_id> [count]`
-- **Description**: Summarize the last n messages in a specified channel and send the summary to DM
-- **Usage**: 
-  - `!summarize #general` - Summarize recent messages in #general
-  - `!summarize 123456789 50` - Summarize last 50 messages in channel ID 123456789
-- **Note**: Requires read permissions in the target channel
+Defaults come from `CommandConfig` in `agent/bot_config.py`, and you can override
+them per agent.
 
-#### `!ask_repo <question>`
-- **Description**: RAG GitHub repo chat - ask questions about the indexed repository
-- **Usage**: `!ask_repo How does the authentication system work?`
-- **Note**: Repository must be indexed first with `!index_repo`
+| Level | Who | Commands |
+|---|---|---|
+| Everyone | all users | `help`, `summarize`, `repo_file_chat`, `todo`, `goal`, `todont`, `clear_todos` |
+| Everyone, restricted | DM, or Manage Messages / admin | `ask_repo` |
+| Manager | admin, or the `bot_manager_role` (default `Ally`) | `add_memory`, `index_repo`, `reranking`, `clear_memories`, `attention`, `think` |
+| Admin | Server Administrator or Manage Server | `kill`, `resume`, `get_logs`, `dmn`, `reader`, `mentions`, `persona`, `search_memories`, `spike` |
 
-#### `!repo_file_chat <file_path> <description>`
-- **Description**: Chat about a specific file in the GitHub repository
-- **Usage**: `!repo_file_chat src/main.py explain the main function`
-- **Note**: Repository must be indexed and file must exist
+Admins can run manager commands. On Discord, a DM counts the roles you hold in every
+server you share with the agent. Anyone can run the TODO commands, but the TODO
+service checks list ownership and sharing grants.
 
-#### `!analyze_file`
-- **Description**: Analyze an uploaded file (supports images, text files, code files)
-- **Usage**: Upload a file and use `!analyze_file` in the same message
-- **Note**: Files over 1MB will be resized if they are images
+**Self-actions.** The agent may run a command by writing a line that starts with `!`
+in its reply. Only `bot_action_commands` are accepted: `help`, `dmn`, `reader`,
+`persona`, `add_memory`, `ask_repo`, `search_memories`, `kill`, `attention`, `todo`,
+`goal`, `todont`. A self-action runs with the agent's own identity. It never borrows
+the admin rights of the account it runs under.
 
-### Management Commands (Admin + Ally Role)
+## Reference
 
-#### `!add_memory <memory_text>`
-- **Description**: Add a new memory to the AI's memory system
-- **Usage**: `!add_memory The user prefers technical explanations`
+### Everyone
 
-#### `!index_repo [option] [branch]`
-- **Description**: Index GitHub repository contents, list indexed files, or check indexing status
-- **Usage**:
-  - `!index_repo` - Start indexing repository
-  - `!index_repo list` - List indexed files
-  - `!index_repo status` - Check indexing status
-  - `!index_repo list dev` - List files from dev branch
+**`help`**: lists the available command names.
 
-#### `!reranking [setting]`
-- **Description**: Control hippocampus memory reranking system
-- **Usage**:
-  - `!reranking` - Show current status
-  - `!reranking on` - Enable memory reranking
-  - `!reranking off` - Disable memory reranking
+**`summarize [channel] [count]`**: summarizes the last `count` messages (default 50,
+maximum 150) of this channel or another one, and sends the result privately (a DM
+on Discord). Both the agent and you must be able to read the target channel. The
+summary is also stored as a memory under your id.
 
-#### `!clear_memories`
-- **Description**: Clear all memories associated with the invoking user
-- **Usage**: `!clear_memories`
+**`ask_repo <question>`**: answers a question from the indexed GitHub repository
+(searches the index and reads the top files). Run `index_repo` first. Allowed in
+DMs, or for users with Manage Messages or admin.
 
-#### `!attention [state]`
-- **Description**: Enable or disable attention trigger responses
-- **Usage**:
-  - `!attention` - Check current status
-  - `!attention on` - Enable attention triggers
-  - `!attention off` - Disable attention triggers
-- **Note**: When enabled, bot responds to topic-based triggers in addition to mentions and DMs
+**`repo_file_chat <file_path> <task>`**: discusses one indexed file, e.g.
+`repo_file_chat agent/memory.py explain the save path`.
 
-### System Commands (Admin Only)
+**TODO lists**
+- `todo` or `todo list`: show a list
+- `todo add <text>` or `todo <text>`: add an item
+- `todo remove <text>` or `todont <text>`: remove the closest matching item
+- `goal [text]` or `todo goal [text]`: set the list's goal, or show the list
+- `clear_todos confirm` or `todo clear confirm`: clear a list and its goal
+- `todo share @HANDLE view|edit|revoke`: grant or revoke access to your list
+- Add `--user @HANDLE` to work on someone else's list, if they have shared it with
+  you.
 
-#### `!kill`
-- **Description**: Gracefully terminate API processing while maintaining Discord connection
-- **Usage**: `!kill`
+### Manager
 
-#### `!resume`
-- **Description**: Resume API processing after being killed
-- **Usage**: `!resume`
+**`add_memory <text>`**: stores the text as a memory under your id.
 
-#### `!get_logs [source]`
-- **Description**: DM a bounded tail of the current agent's bot and/or API JSONL logs without loading the full files into memory
-- **Usage**:
-  - `!get_logs` or `!get_logs all` - Send both available exports
-  - `!get_logs bot` - Send structured bot events
-  - `!get_logs api` - Send full API request/response records
-- **Note**: Each attachment contains up to 1MB of complete recent JSONL entries. API logs are isolated per bot after restart.
+**`index_repo [list|status|BRANCH]`**: with no argument, indexes the configured
+repository's `main` branch. A branch name indexes that branch instead. `list` shows
+indexed file paths and `status` shows the number of indexed terms. Needs
+`GITHUB_TOKEN_<AGENT>` (or `GITHUB_TOKEN`) and `api.github_repo`.
 
-#### `!dmn [action]`
-- **Description**: Control the DMN (Default Mode Network) processor for background thought generation
-- **Usage**:
-  - `!dmn status` - Check DMN status
-  - `!dmn start` - Start DMN processor
-  - `!dmn stop` - Stop DMN processor
+**`reranking [status|on|off]`**: turns embedding (hippocampus) reranking of
+recalled memories on or off.
 
-#### `!reader [action]`
-- **Description**: Start, stop, or inspect the background PDF/EPUB READER
-- **Usage**:
-  - `!reader status` - Show the current book, position, and library counts
-  - `!reader start` - Resume background reading from the saved cursor
-  - `!reader stop` - Stop reading without losing the saved cursor
+**`clear_memories confirm`**: deletes all memories stored under your id. Without
+`confirm` it only explains what it would do.
 
-#### `!mentions [state]`
-- **Description**: Toggle or check mention conversion state (whether @usernames are converted to Discord mentions)
-- **Usage**:
-  - `!mentions` - Check current status
-  - `!mentions on` - Enable mention conversion
-  - `!mentions off` - Disable mention conversion
+**`attention [status|on|off]`**: controls topic-based attention triggers. When off,
+the agent still answers mentions, replies and DMs.
 
-#### `!persona [intensity]`
-- **Description**: Set or get the AI's amygdala arousal level (0-100). This affects emotional intensity and API temperature
-- **Usage**: 
-  - `!persona` - Get current arousal level
-  - `!persona 75` - Set arousal to 75%
+**`think [default|none|minimal|low|medium|high|max|<tokens>]`**: sets or shows how
+much the model thinks before replying. Local servers (llama-server, Ollama,
+Unsloth) accept levels only, so a token budget is sent as the nearest level. The
+saved default is `persona.thinking`.
 
-#### `!search_memories <query>`
-- **Description**: Search through stored memories using semantic search
-- **Usage**: `!search_memories python programming`
-- **Note**: Also available to users with Manage Messages permission
+### Admin
 
-## Permission Requirements
+**`kill`** / **`resume`**: pauses or resumes foreground processing. While paused, the
+agent ignores messages but still accepts commands, and the DMN and READER skip their
+cycles. Accumulated state is kept.
 
-- **Admin**: Server Administrator or Server Management permission
-- **Ally**: Has the 'Ally' role (configurable via `bot_manager_role`)
-- **General**: All users
+**`get_logs [all|bot|api]`**: exports the agent's committed SQL logs as JSONL
+attachments (up to 1 MB each) and sends them privately.
+
+**`dmn [status|start|stop]`**: controls the Default Mode Network loop.
+
+**`reader [status|start|stop]`**: controls the background READER. Status also shows
+the current book, position and library counts. Stopping keeps the saved cursor.
+
+**`mentions [status|on|off]`**: whether `@name` in replies is converted into a real
+Discord mention.
+
+**`persona [0-100]`**: shows or sets the amygdala arousal level, which is the reply
+temperature. The next DMN cycle recalculates it from memory density, so a manual
+setting lasts only until then.
+
+**`search_memories <query>`**: BM25 (keyword) search of stored memories. In a DM
+only your memories are searched; elsewhere all are.
+
+**`spike [status|on|off]`**: turns SPIKE / SEEKING outreach on or off. Status
+reports on or off only. See [SPIKE](spike.md).
 
 ## Notes
 
-- Commands are available in both guild channels and DMs
-- DMs respect guild roles and permissions across all mutual guilds
-- Higher permission levels inherit access to lower-level commands
-- The `bot_manager_role` is set to 'Ally' by default but can be configured
-- Some commands require GitHub integration to be enabled
-- File analysis supports multiple formats with automatic resizing for large images
-- Memory and repository search use semantic similarity for better results
-- Two commands (`ask_repo` and `search_memories`) have special permission handling and are also available to users with Manage Messages permission
+- `index_repo`, `ask_repo` and `repo_file_chat` need GitHub configuration.
+- To analyze a file, attach it to a normal message to the agent. There is no
+  separate command.
+- Memory and repository search are lexical (BM25). Embedding reranking applies to
+  conversational recall when `reranking` is on, not to `search_memories`.

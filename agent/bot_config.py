@@ -343,7 +343,7 @@ class SleepConfig(BaseModel):
     promote_margin: float = Field(default=0.02, ge=0, le=1, description="Required drop in redundancy (share of reflection terms already in seed and neighbours)")
     min_free_vram_gb: float = Field(default=12.0, ge=0, description="Free VRAM a run needs before it starts")
     max_vram_fraction: float = Field(default=0.9, gt=0.1, le=1.0, description="Training may use this share of the card; beyond it the run fails instead of paging into system RAM")
-    backend: Literal['unsloth', 'native'] = Field(default='native', description="Training worker: the in-repo trainer in .venv-train (parity with Unsloth shown 18 Nov 2026), or Unsloth Studio's stack; download and export stay on Unsloth until the native export lands")
+    backend: Literal['unsloth', 'native'] = Field(default='native', description="Training worker: the in-repo trainer in .venv-train (parity with Unsloth shown 18 Nov 2026), or Unsloth Studio's stack; train and export follow this choice, download stays on Unsloth Studio")
     trainer_python: str | None = Field(default=None, description="Interpreter for the native trainer; empty autodetects .venv-train")
     llama_cpp_dir: str | None = Field(default=None, description="llama.cpp checkout with convert_hf_to_gguf.py and a built llama-quantize; empty uses ~/.unsloth/llama.cpp")
     eval_every_steps: int = Field(default=4, ge=0, description="Native trainer: score held-out pairs every N steps (0 = only at the end)")
@@ -438,7 +438,7 @@ class CommandConfig(BaseModel):
     """Platform-neutral command and self-action authority policy."""
     system_commands: Set[str] = Field(default={ 'kill', 'resume', 'get_logs', 'dmn', 'reader', 'mentions', 'persona', 'search_memories', 'spike' })
     management_commands: Set[str] = Field(default={ 'add_memory', 'index_repo', 'reranking', 'clear_memories', 'attention', 'spike', 'think' })
-    general_commands: Set[str] = Field(default={ 'summarize', 'ask_repo', 'repo_file_chat', 'analyze_file' })
+    general_commands: Set[str] = Field(default={ 'summarize', 'ask_repo', 'repo_file_chat' })
     bot_action_commands: Set[str] = Field(default={ 'help', 'dmn', 'reader', 'persona', 'add_memory', 'ask_repo', 'search_memories', 'kill', 'attention', 'todo', 'goal', 'todont' })
 
 

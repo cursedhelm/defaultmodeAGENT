@@ -582,7 +582,7 @@ Checklist:
 - [ ] Add a `SurfaceGateway` if you want SPIKE outreach or `summarize` on your platform.
 - [ ] Override `invoke_embedded_commands` if the model should run self-actions there.
 - [ ] Call `runtime.close()` and `memory_index.close()` on shutdown, then release the lease.
-- [ ] Watch the channel id type (section 12, first item).
+- [ ] Namespace your ids (`myplat:123`, not `123`) for `author_id`, `channel_id` and `agent_id`. Bare numeric ids are read as legacy Discord ids (section 12).
 
 ### 11.2 Add a command
 
@@ -624,12 +624,12 @@ Set `runtime.on_progress`, `runtime.on_memories_recalled`, wrap `runtime.logger`
 
 ## 12. Gotchas and known rough edges
 
-- **Engagement ids are cast to `int` for non-TUI platforms.** `process_message` calls `spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))`. A new platform with non-numeric channel ids will raise there, after the reply was delivered, and the user gets an error message. Use `platform='tui'`-style string handling or fix that line when adding a platform. `DiscordSurfaces.surface` likewise ignores non-numeric ids.
-- **Direct `adapter.send()` calls bypass `deliver()`.** URL scrape errors and per-file warnings are not ledgered, and they are not typed (`RoomAdapter.send` turns them into status lines).
-- **Kill-switch asymmetry.** `process_message` returns silently when processing is disabled. `process_files` sends "Processing currently disabled."
-- **`process_message(github_repo=...)` is unused.** Repo commands use `runtime.github_repo`.
-- **`CommandConfig.general_commands` lists `analyze_file`,** which is not in `COMMANDS`, so it can never be allowed.
-- **The `AgentRuntime` Protocol is narrower than reality.** Section 9.3 lists the *de facto* members. `isinstance(x, AgentRuntime)` passing does not mean every feature will work.
+- **Ids: namespace everything except Discord.** One agent's memory index is shared by every host it runs on, and Discord ids were stored bare (`"123"`) before any other host existed. So a bare, all-digit id is read as a legacy Discord id: `adapters.user_names.discord_user_id`, `TUIRuntime.principal`, `selves.service.owner_key` and `selves.repository` turn it into `discord:<id>`. This is deliberate, since Discord users really do appear in TUI sessions of the same agent. Rooms namespace their ids (`tui:…`), and a new platform must do the same, or its numeric users will share principal keys with Discord users. `turns.identity_for` follows the same rule: a namespaced `agent_id` names its platform, and a bare one is Discord.
+- **SPIKE engagement keys are strings.** Surface ids are stored with `str()` in `SpikeProcessor.log_engagement`. Logs saved before this fix held Discord channels as both `123` and `"123"`, which made one channel count as two surfaces and always tie with itself in `find_targets`. `_load_engagement_log` merges such pairs, keeping the newest timestamp.
+- **The kill switch looks different on each host.** Discord drops messages silently (`should_respond(enabled=False)`) but still runs commands, so `!resume` works. Rooms record the delivery as `paused` without posting anything. The CLI refuses the input with an error. Inside the core, `process_message` and `process_files` both return silently.
+- **Direct `adapter.send()` calls bypass `deliver()`.** URL scrape errors and per-file warnings go out through plain `send`. Every adapter treats `send` as a status line, so they display correctly, but they have no idempotency key or ledger entry.
+- **`agent_commands._todo` labels non-room sources `discord_command`,** because `TodoRequestContext.source` only accepts `agent_tool`, `discord_command`, `tui` and `spike`. Extend that `Literal` when a new platform needs its own audit label.
+- **The `AgentRuntime` Protocol is narrower than reality.** Section 9.3 lists the *de facto* members. Optional subsystems (`dmn_processor`, `reading_processor`, `bookshelf_service`, `todo_service`) are read with fallbacks. `prompt_formats` and `system_prompts` are required by `summarize` and the repo commands, and `SelfService` requires `runtime.cache`.
 - **Memory string formats are load-bearing** (3.4). So is the `(HH:MM [DD/MM/YY])` timestamp.
 - **The bridge runs in one process only.** Standalone Discord and TUI launchers are separate processes, so there is no cross-process bridge.
 

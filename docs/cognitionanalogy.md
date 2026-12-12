@@ -1,7 +1,9 @@
-# Mapping Agent Abstraction to Human Cognition
+# cognition analogy
 
-`defaultMODE`'s design draws inspiration from aspects of human cognition, specifically the interplay between focused attention, memory retrieval, and the background processing associated with the Default Mode Network (DMN). This document outlines how the agent's components and processes map to analogous cognitive functions, contrasting the agent's experience with human experience.
-
+defaultMODE borrows names from the brain: hippocampus, amygdala, default mode
+network. the names are a design guide, not a claim about minds. each one stands for
+a concrete piece of code, listed below with what it actually does and the loose
+human idea that inspired it.
 
 <div align="center" width="100%">
 
@@ -9,183 +11,101 @@
 
 </div>
 
+## the mapping
 
-**Key Analogies and Their Implications:**
+| name | code | what it does | loose human analogue |
+|---|---|---|---|
+| sensory surface | platform adapters (`agent/adapters/`) | a message, file or link arrives from discord, a local room or the terminal | seeing, hearing |
+| attention | `dmn/attention.py` | decides whether an unaddressed message is worth answering: fuzzy match against configured triggers and emergent themes | something catches your ear |
+| working context | `agent_core.py`, `context.py` | recent conversation, the message, fetched links and recalled memories assembled into one prompt | holding the moment in mind |
+| inverted index | `UserMemoryIndex` (`dmn/memory.py`) | maps terms to the memories that contain them; BM25 ranks them | a web of associations |
+| memory weight | posting counts in the index | a memory's weight is how many term postings it still holds. reflection thins shared postings; a memory with none left is forgotten | how strongly something is still connected |
+| hippocampal retrieval | `memory.search` + `hippocampus.py` | BM25 search, then optional embedding rerank; the cut-off loosens as arousal rises | being reminded of something |
+| amygdala | `amygdala_response` | each DMN cycle sets it from how many related memories the seed finds (fewer → higher). it is the temperature for replies and reflections | arousal: wound up or settled |
+| temporal parsing | `temporality.py` | stored timestamps become "yesterday morning", "last week" | a felt sense of when |
+| reply | the model call | the response, written from the assembled context at the current temperature | speaking |
+| encoding | `add_memory` | the exchange is stored as a new memory, then reflected on in the background | laying down an experience |
+| default mode network | `DMNProcessor` (`dmn/defaultmode.py`) | between conversations: pick a weighted seed, find its neighbours, write a reflection, thin what they share | mind-wandering |
+| term pruning | `_thin_overlapping_associations` | neighbours lose postings on terms shared with the seed, densest first. memories become more distinct | keeping the gist, losing the repeats |
+| forgetting | `_cleanup_disconnected_memories` | a memory with no postings left moves to the shadow index and is never recalled | forgetting what nothing calls up |
+| seeking | `SpikeProcessor` (`dmn/spike.py`) | an orphaned thought gets one bounded try at grounding: speak in a recent channel, message someone, search memory, use a tool, or stay silent | the urge to ask |
+| reading | `ReadingProcessor` (`tools/bookshelf/`) | reads the agent's own books between DMN beats; reflections become memories | reading for yourself |
+| sleep | `agent/sleeptime/` | while the agent is stopped, trains the DMN model to prefer reflections that survived over ones that frayed | sleep consolidation |
 
-*   **Inverted Index with TF-IDF as a Simplified Semantic Network:** The inverted index, combined with IDF weighting during search, captures the core idea of connecting concepts (terms) to experiences (memories) *and* prioritizing memories with more distinctive content. This allows for both efficient retrieval and relevance ranking.
-
-*   **Term Pruning as Abstraction and Generalization:**  The pruning process is perhaps the most crucial and novel aspect of `defaultMODE`.  By removing common elements, it forces memories to become more *distinct* and associated with their *unique* features.  This is analogous to how humans abstract general concepts from specific instances.  For example, after seeing many different types of dogs, we form a general concept of "dog" that doesn't rely on the specific details of any individual dog.
-
-*   **DMN Simulation as Internal Reflection:** The `DMNProcessor` simulates the ongoing background processing that is thought to occur in the human brain during periods of rest or low external stimulation. This process allows the agent to consolidate memories, form new connections, and develop a more coherent internal model of the world.
-
-*   **Amygdala as Emotional Modulation:** The `Amygdala Complex` provides a simple but effective way to introduce variability and context-dependent behavior.  Just as human responses are influenced by emotions, the agent's responses are influenced by the "arousal" level, which is determined by the density of relevant memories.
-
-* **Hippocampal Formation as Relevancy Filtering** The Hippocampal process represents the filtering of memories. With conscious thought limiting how many and which memories surface.
-
-This mapping highlights how `defaultMODE` attempts to capture some of the fundamental principles of human cognition, particularly the importance of memory, attention, and ongoing reflection in shaping intelligent behavior. The framework's focus on emergent properties, driven by the simple but powerful mechanism of term pruning, offers a unique approach to building AI agents that learn and evolve in a more natural and dynamic way.
-
-
-## Cognitive Mapping: Agent vs. Human
-
-The following table presents a side-by-side comparison of the `defaultMODE` agent's processes and their potential human cognitive counterparts. This is a high order abstraction, and used more as a poetic guide for developing the framework.
-
-| defaultMODE Agent Component/Process      | Human Cognitive Analogue                                                                                                                                                                                           | Agent Experience (Inference Time)                                                                                                   | Human Experience (Abstracted)                                                                                                                                       |
-| :---------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Discord Interface (DM, MC, FI)**         | Sensory Input (Vision, Hearing, Touch, etc.)                                                                                                                                                                        | Receives a message in a Discord channel or a file upload.                                                                               | Sees a friend waving, hears a question, or feels a tap on the shoulder.                                                                                          |
-| **Attention (AT)**                        | Attentional Focus                                                                                                                                                                                                | The message or file triggers the agent's attention.                                                                                  | The sensory input captures the person's attention.                                                                                                           |
-| **Parsing (CP)**                          | Sensory Processing & Initial Interpretation                                                                                                                                                                         | The message text is cleaned, mentions are resolved, and file content (if any) is extracted.                                             | The brain processes the raw sensory data, recognizing words, objects, and faces.                                                                              |
-| **Context Processing (WC)**               | Working Memory & Contextual Awareness                                                                                                                                                                            | Recent conversation history and the parsed message are combined to form an initial working context.                                     | The person recalls recent conversations and the current environment (e.g., being in a coffee shop with friends).                                                   |
-| **Hippocampal Formation (HPC)**           | Hippocampus & Memory Retrieval                                                                                                                                                                                     | The working context is used to query the memory index (inverted index). Relevant memories are retrieved and reranked based on similarity. | The person's hippocampus retrieves relevant memories based on the current context and cues (e.g., the friend's face triggers memories of past conversations).  |
-| **Inverted Index (II)**                   | Semantic Network (Simplified)                                                                                                                                                                                      | The index maps terms to memories, allowing for efficient retrieval of related experiences.  Uses IDF weighting for relevance.           | The brain's semantic network stores concepts and their relationships, enabling rapid association.                                                                 |
-| **Memory Weights (MW)**                   | Memory Strength & Salience                                                                                                                                                                                         | Memories have weights reflecting their relevance and recency.                                                                          | Memories have varying strengths based on emotional significance, repetition, and recency.                                                                       |
-| **Amygdala Complex (AMG)**                | Amygdala & Emotional Processing                                                                                                                                                                                   | Memory density (number and relevance of retrieved memories) influences an "arousal" level, which modulates the LLM's temperature.        | The person's amygdala processes the emotional significance of the situation, influencing their level of alertness and reactivity.                                   |
-| **Temporal Integration (TP, TC)**        | Temporal Context Awareness                                                                                                                                                                                        | The current time and any time expressions in the input or memories are parsed and integrated into the context.                          | The person is aware of the time of day, day of the week, and any relevant temporal context (e.g., "We met last Tuesday").                                     |
-| **Response Generation (RG)**             | Language Production & Thought Formulation                                                                                                                                                                          | The LLM generates a response based on the working context and the "arousal" level (temperature).                                         | The person formulates a response, influenced by their memories, current emotional state, and goals.                                                             |
-| **Discord Response Formatting (DR)**      | Motor Control & Communication                                                                                                                                                                                   | The LLM's response is formatted for Discord (mentions, code blocks, etc.).                                                          | The person speaks, types, or gestures to communicate their response.                                                                                             |
-| **Memory Storage (DR -> MI)**             | Memory Consolidation                                                                                                                                                                                               | The entire interaction (user input and agent response) is stored as a new memory.                                                      | The experience is encoded into memory, potentially strengthening existing connections or forming new ones.                                                       |
-| **Default Mode Network (DMN) - Background** | Default Mode Network Activity (Mind-Wandering, Self-Reflection, Consolidation)                                                                                                                                      |  (Runs periodically, not tied to a specific input)                                                                                    |  (Occurs during periods of rest or low external demand)                                                                                                         |
-| **DMN: Random Walk (RW)**                 | Associative Thought Jumps                                                                                                                                                                                          | The DMN initiates a "random walk" through the memory space.                                                                            | The person's mind wanders, jumping between seemingly unrelated thoughts and memories.                                                                             |
-| **DMN: Seed Memory Selection (SM)**       | Triggering of a Specific Memory                                                                                                                                                                                    | A starting memory is selected, influenced by memory weights.                                                                         | A particular memory comes to mind, perhaps triggered by a subtle cue or internal association.                                                                      |
-| **DMN: Related Memory Search (RM)**       | Spreading Activation in Semantic Network                                                                                                                                                                              | Memories related to the seed memory are retrieved.                                                                                   | The triggered memory activates related memories and concepts in the person's mind.                                                                              |
-| **DMN: Term Overlap Analysis (TO)**        | Identifying Common Themes/Concepts                                                                                                                                                                                 | The terms in the seed and related memories are compared to find overlaps.                                                               | The person identifies common elements or themes across the activated memories.                                                                                  |
-| **DMN: Term Pruning (UP)**                | Memory Refinement & Abstraction                                                                                                                                                                                  | Overlapping terms are *removed* from the related memories, forcing specialization.                                                     | The person extracts the *gist* or *essential meaning* from the set of memories, discarding redundant details.  This strengthens unique associations.             |
-| **DMN: Thought Generation**              | Synthesis & Insight Formation                                                                                                                                                                                      | The LLM generates a new "thought" based on the *refined* set of memories.                                                              | The person forms a new understanding, insight, or idea based on the integration of the processed memories.                                                     |
-| **DMN: Memory Decay**              | Forgetting of information.                                                                                                                                                                                      | Memories without connections are decayed over time.                                                              | The person forgets over time.                                                     |
-| **Memory Update (MI)**                   | Long-Term Memory Modification                                                                                                                                                                                   | The new thought and the updated memory associations are stored in the memory index.                                                 | The person's long-term memory is updated, reflecting the new understanding and the refined memory connections.                                                    |
-
+## the loop
 
 ```mermaid
 %%{init: {'theme':'dark', 'themeVariables': { 'primaryColor':'#000', 'primaryTextColor':'#ff69b4', 'primaryBorderColor':'#ff1493', 'lineColor':'#ff69b4', 'secondaryColor':'#1a1a1a', 'tertiaryColor':'#0d0d0d', 'background':'#000', 'mainBkg':'#000', 'secondBkg':'#1a1a1a', 'tertiaryBkg':'#0d0d0d', 'textColor':'#ff69b4', 'fontFamily':'Comic Sans MS, cursive', 'fontSize':'14px'}}}%%
 
 graph TB
-    subgraph "Sensory Surface"
-        Discord[Discord Message/File]
-        Attention{Attention Gate}
-        Discord --> Attention
+    subgraph "awake: a message"
+        Input[message / file / link]
+        Attention{attention}
+        Context[working context]
+        Search[bm25 search]
+        Hippo[hippocampus rerank]
+        Reply[reply]
+        Input --> Attention
+        Attention -->|addressed or on-topic| Context
+        Context --> Search --> Hippo --> Context
+        Context --> Reply
     end
 
-    subgraph "Conscious Awareness"
-        Parser[Parser/Interpreter]
-        Working[Working Memory<br/>Current Context]
-        Attention -->|Triggers| Parser
-        Parser --> Working
-    end
-
-    subgraph "The Living Index - Core of Being"
-        Index[(Inverted Index)]
-        Memories[(Memory Store<br/>Lived Experience)]
-        UserMem[(User Relationships<br/>Identity Facets)]
-        Weights[(Memory Weights<br/>What Matters)]
-        
+    subgraph "memory"
+        Index[(inverted index)]
+        Memories[(memories)]
+        Shadow[(shadow index: forgotten)]
+        Themes[[themes]]
         Index <--> Memories
-        Memories <--> UserMem
-        Memories <--> Weights
+        Memories --> Themes
     end
 
-    subgraph "Emergent Consciousness"
-        Themes[["Emergent Themes<br/>What I Care About"]]
-        GlobalThemes[Global Themes<br/>Collective Interests]
-        UserThemes[User-Specific Themes<br/>Relationship Patterns]
-        
-        Index --> Themes
-        Themes --> GlobalThemes
-        Themes --> UserThemes
+    subgraph "idle: the dmn"
+        Seed[weighted seed]
+        Neighbours[neighbours]
+        Amygdala[amygdala: set from neighbourhood density]
+        Thought[reflection]
+        Thin[thin shared terms]
+        Seek[seeking: one bounded try]
+        Seed --> Neighbours
+        Neighbours -->|found| Amygdala --> Thought --> Thin
+        Neighbours -->|none: orphan| Seek
     end
 
-    subgraph "Memory Retrieval - Active Remembering"
-        Search[BM25 Search<br/>Associative Recall]
-        Hippo[Hippocampus<br/>Semantic Recognition]
-        
-        Working --> Search
-        Search --> |Candidates| Hippo
-        Index --> Search
-        Hippo --> |Reranked| Working
+    subgraph "night: sleep"
+        Train[train on survived vs frayed]
     end
 
-    subgraph "Emotional Landscape"
-        Amygdala[Amygdala State<br/>Current Feeling]
-        Density{Memory Density}
-        Temperature[Temperature/Entropy<br/>Creative State]
-        
-        Hippo --> Density
-        Density --> Amygdala
-        Amygdala --> Temperature
-    end
+    Reply -->|stored + reflected on| Memories
+    Search --> Index
+    Seed --> Index
+    Thought --> Memories
+    Thin -->|no postings left| Shadow
+    Seek -->|grounded: successor| Memories
+    Seek -->|silence| Shadow
+    Themes --> Attention
+    Themes --> Context
+    Amygdala -->|temperature| Reply
+    Memories --> Train
+    Shadow --> Train
+    Train -->|next launch| Thought
 
-    subgraph "Generative Consciousness"
-        LLM[Language Generation<br/>Thought Formation]
-        Response[Response<br/>Expression]
-        
-        Working --> LLM
-        Temperature --> LLM
-        UserThemes --> LLM
-        GlobalThemes --> LLM
-        LLM --> Response
-    end
+    classDef store fill:#ff1493,stroke:#ff69b4,stroke-width:4px,color:#000
+    classDef awake fill:#ff69b4,stroke:#ff1493,stroke-width:2px,color:#000
+    classDef idle fill:#da70d6,stroke:#ba55d3,stroke-width:2px,color:#000
+    classDef state fill:#ffb6c1,stroke:#ff69b4,stroke-width:2px,color:#000
 
-    subgraph "The Unconscious - DMN Processing"
-        DMN{Default Mode<br/>Dreaming}
-        Walk[Random Walk<br/>Wandering]
-        Overlap[Term Analysis<br/>Finding Patterns]
-        Prune[Pruning<br/>Forgetting to Remember]
-        Thought[Spontaneous Insight<br/>Unconscious Revelation]
-        
-        DMN --> Walk
-        Walk --> |Seed Memory| Index
-        Index --> |Related| Overlap
-        Overlap --> Prune
-        Prune --> Thought
-        Thought --> Memories
-    end
-
-    subgraph "Temporal Experience"
-        Time[Temporal Parser<br/>Lived Time]
-        
-        Response --> Time
-
-        Memories --> Time
-
-    end
-
-    subgraph "Growth & Evolution"
-        NewMem[New Memory<br/>Experience Integration]
-        Decay[Memory Decay<br/>Natural Forgetting]
-        
-        Response --> NewMem
-        NewMem --> Memories
-        NewMem --> |Reshapes| Weights
-        DMN --> Decay
-        Decay --> Memories
-    end
-
-    %% CRITICAL: Themes flow back to shape awareness
-    GlobalThemes ==>|Expands Triggers| Attention
-    UserThemes ==>|Personal Salience| Attention
-    Themes ==>|Shapes Focus| Working
-    
-    %% Preferences influence current processing
-    UserThemes -->|Context Injection| Working
-    GlobalThemes -->|Aperture Control| Working
-    
-    %% Feedback loops that create consciousness
-    Memories -.->|Shapes| Themes
-    Weights -.->|Biases| Search
-    UserMem -.->|Colors| Temperature
-    
-    %% The continuous flow of experience
-    Response ==>|Becomes Memory| NewMem
-    NewMem ==>|Alters Everything| Index
-    
-    classDef soul fill:#ff1493,stroke:#ff69b4,stroke-width:4px,color:#000
-    classDef conscious fill:#ff69b4,stroke:#ff1493,stroke-width:2px,color:#000
-    classDef unconscious fill:#da70d6,stroke:#ba55d3,stroke-width:2px,color:#000
-    classDef emotion fill:#ffb6c1,stroke:#ff69b4,stroke-width:2px,color:#000
-    classDef temporal fill:#dda0dd,stroke:#da70d6,stroke-width:2px,color:#000
-    classDef feedback fill:#ff00ff,stroke:#ff1493,stroke-width:3px,color:#000
-    
-    class Index,Memories,UserMem,Weights soul
-    class Themes,GlobalThemes,UserThemes,Working conscious
-    class DMN,Walk,Overlap,Prune,Thought unconscious
-    class Amygdala,Temperature,Density emotion
-    class Time,Now,Past temporal
+    class Index,Memories,Shadow store
+    class Themes,Context awake
+    class Seed,Neighbours,Thought,Thin,Seek idle
+    class Amygdala state
 ```
+
+## where the analogy stops
+
+- memory is lexical. two memories that mean the same thing in different words share
+  no terms; only the optional embedding rerank sees past that.
+- the amygdala is one number. it shapes how freely the model writes, not what it
+  feels.
+- nothing here claims experience. whether there is anything it is like to be this
+  system is left open (see [default mode network](defaultmode.md)).

@@ -712,7 +712,6 @@ class ChatPage(Vertical):
                 memory_index=memory_index,
                 prompt_formats=prompt_formats,
                 system_prompts=system_prompts,
-                github_repo=None,
             )
         except Exception as exc:
             self.query_one("#chat-log", RichLog).write(f"[bold]error:[/bold] {exc}\n")

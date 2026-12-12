@@ -4,13 +4,19 @@ While agents are awake, the DMN writes reflections and its term pruning decides
 which ones survive. Reflections that fray to zero move to the shadow index:
 their content is already carried by the memories that wore them down. Sleep-time
 training turns that record into a model. It trains a LoRA on a full-weight
-Hugging Face base with Unsloth, merges it, writes a quantized GGUF to a llama.cpp
-model folder, checks it against the index, and points the DMN at it.
+Hugging Face base, merges it, writes a quantized GGUF to a llama.cpp model folder,
+checks it against the index, and points the DMN at it. Training and export use the
+in-repo trainer by default (`sleep.backend = native`). `unsloth` runs them on Unsloth
+Studio's stack instead.
+
+There are two training modes. **Novelty** (the default) learns which reflections
+survive, and content stays in the index. **Bake** also trains the live memories
+themselves into the weights (see [memory baking](#memory-baking-training_mode--bake)).
 
 It runs only when main inference has stopped, either by hand or on an optional
 nightly schedule. For why the signal is forgetting and how the two indexes
 provide it, see [learning from forgetting](sleeptime_learning.md). Findings so far
-and the plan for an in-repo trainer are in [trainer/](trainer/README.md).
+and notes on the in-repo trainer are in [trainer/](trainer/README.md).
 
 ## What it learns from
 
@@ -48,14 +54,18 @@ system prompt or seed, and a cut reflection teaches an unfinished thought.
 | gate | Every agent's runtime lease is free (no Discord, CLI, web or TUI chat runtime), Unsloth Studio is not training or serving a model, and `min_free_vram_gb` is free. The trained agent's lease is then held for the whole run, so no session can start mid-training. |
 | acquire | Download the base's safetensors to the shared Hugging Face cache, unless already cached. |
 | build | Write `sft.jsonl` / `dpo.jsonl`. A run with no pairs stops here as `skipped`. |
-| train | QLoRA on the full weights, language layers only for vision-language bases. |
+| train | QLoRA: the full safetensors weights are loaded in 4-bit and a LoRA adapter is trained on them, language layers only for vision-language bases. |
 | export | Load the base in 16-bit, merge the adapter, quantize to `sleep.quantization`, and write `AGENT-dmn-BASE-DATE-QUANT.gguf` plus a `.json` sidecar to `models_dir`. |
 | baseline | Quantize the untrained base the same way, once per base and revision. |
 | eval | Score held-out recent DMN prompts (seeds never trained on) for the base, the candidate and the current model. |
 | promote | If eval passes and `auto_promote` is on, set `dmn.dmn_api_type`/`dmn.dmn_model` in `config_overrides.json` and prune old models. Applies on the next launch. |
 
-GPU stages run as `agent/sleeptime/trainer.py` under Unsloth Studio's Python, one
-at a time, so only one model is on the GPU. A host opened during a run reports
+GPU stages run one at a time in a separate worker process, so only one model is on
+the GPU. With `backend = native`, train and export run `agent/sleeptime/train/`
+under `.venv-train` (or `sleep.trainer_python`), and export converts with the
+llama.cpp checkout in `sleep.llama_cpp_dir` (default `~/.unsloth/llama.cpp`). With
+`backend = unsloth`, they run `agent/sleeptime/trainer.py` under Unsloth Studio's
+Python. Download always uses Studio's Python. A host opened during a run reports
 that the agent is sleeping instead of failing obscurely.
 
 ### Eval: the index as judge
@@ -125,7 +135,8 @@ active index against reflections written by the original model.
 
 ## Memory baking (`training_mode = bake`)
 
-The full learning run bakes live memories into the DMN model: each memory is a
+Bake mode trains live memories into the DMN model, so unlike novelty mode it does
+put content into the weights. Each memory is a
 recall example (cue → memory text, reconstruction loss), preferred over a
 live-vocabulary noise string and, when one is close in topic, the nearest frayed
 shadow memory (DPO). Long memories are split; repetitive model errors are skipped;
@@ -230,7 +241,11 @@ also go to the agent's SQL log, so they appear in the Logs views.
 | Setting | Default | Meaning |
 |---|---|---|
 | `base_model` | none | Hugging Face repository with full safetensors weights |
+| `backend` | `native` | `native` (in-repo trainer in `.venv-train`) or `unsloth` (Unsloth Studio's stack) |
+| `trainer_python`, `llama_cpp_dir` | autodetect | Native trainer interpreter (`.venv-train`) and llama.cpp checkout used for export |
+| `training_mode` | `novelty` | `novelty` (survivors vs frayed, retrained from the base each run) or `bake` (also bakes live memories, continuing one adapter across nights) |
 | `method` | `dpo` | `dpo` or `sft` |
+| `noise_ratio`, `noise_vocabulary` | `1.0`, `live` | Vocabulary-noise pairs per real pair (native DPO; 0 is off) and the vocabulary they are drawn from |
 | `rerender_prompts` | true | Refill logged seeds and memories into the current YAML templates |
 | `max_seq_length` | 6144 | Tokens per example; a third is reserved for the reflection |
 | `max_prompt_chars` | 12000 | Longer prompts are left out |

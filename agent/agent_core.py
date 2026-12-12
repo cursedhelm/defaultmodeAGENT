@@ -219,7 +219,6 @@ async def process_message(
     memory_index,
     prompt_formats: dict,
     system_prompts: dict,
-    github_repo=None,
 ) -> None:
     """Main message processing — platform-agnostic replacement for discord_bot.process_message."""
     runtime.logger.debug(f"Processing message from {msg.author_name}")
@@ -342,7 +341,7 @@ async def process_message(
             await _deliver_response(runtime, adapter, msg, formatted_content)
 
             if runtime.spike_processor:
-                runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
+                runtime.spike_processor.log_engagement(msg.channel_id)
 
             # Embedded command dispatch (Discord-specific; adapter provides no-op default)
             await adapter.invoke_embedded_commands(response_content, msg)
@@ -424,7 +423,6 @@ async def process_files(
 ) -> None:
     """File/image processing — platform-agnostic replacement for discord_bot.process_files."""
     if not runtime.processing_enabled:
-        await adapter.send(msg.channel_id, "Processing currently disabled.")
         return
 
     user_id = msg.author_id
@@ -812,7 +810,7 @@ async def process_files(
             await _deliver_response(runtime, adapter, msg, formatted_content)
 
             if runtime.spike_processor:
-                runtime.spike_processor.log_engagement(msg.channel_id if msg.platform == "tui" else int(msg.channel_id))
+                runtime.spike_processor.log_engagement(msg.channel_id)
 
             await adapter.invoke_embedded_commands(response_content, msg)
 

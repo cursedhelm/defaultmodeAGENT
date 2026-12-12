@@ -83,6 +83,17 @@ def channel_location(channel) -> str:
     return f"#{channel.name} in {guild.name}" if guild else 'DM'
 
 
+def _handle(user: Identity) -> str:
+    """The @handle the rest of the agent's context uses for a user.
+
+    History, memories and resolve_user all write ``@{user.name}`` (the account
+    handle). Identity.name is the display name on Discord; the handle is
+    carried as the first alias.
+    """
+    aliases = getattr(user, "aliases", ()) or ()
+    return aliases[0] if aliases else getattr(user, "name", None) or str(getattr(user, "id", ""))
+
+
 class SpikeToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -107,7 +118,7 @@ class Surface:
 @dataclass
 class ChannelMessageBuffer:
     """Pre-fetched message buffer for a channel."""
-    channel_id: int
+    channel_id: str
     messages: List[str]
     fetched_at: datetime
 
@@ -151,7 +162,7 @@ class SpikeProcessor:
             if key in getattr(bot, "system_prompts", {}):
                 self.action_system_prompts[key] = bot.system_prompts[key]
         self._mut = threading.RLock()
-        self.engagement_log: Dict[int, datetime] = self._load_engagement_log()
+        self.engagement_log: Dict[str, datetime] = self._load_engagement_log()
         self._saver = AtomicSaver(self.engagement_log_path, self._snapshot_engagement, debounce=1.0, logger=self.logger)
 
     @staticmethod
@@ -175,12 +186,21 @@ class SpikeProcessor:
         await self._recover_reflections()
         await self._sync_pending_reflections()
 
-    def _load_engagement_log(self) -> Dict[int, datetime]:
-        """Load engagement log from disk or return empty defaultdict."""
+    def _load_engagement_log(self) -> Dict[str, datetime]:
+        """Load engagement log from disk or return empty defaultdict.
+
+        Surface ids are strings. Older logs stored Discord channels as ints
+        alongside SPIKE's string keys; merge those pairs, keeping the newest.
+        """
         if os.path.exists(self.engagement_log_path):
             try:
                 with open(self.engagement_log_path, 'rb') as f:
-                    data = pickle.load(f)
+                    raw = pickle.load(f)
+                data = {}
+                for cid, ts in raw.items():
+                    key = str(cid)
+                    if key not in data or ts > data[key]:
+                        data[key] = ts
                 self.logger.info(f"dmn.spike.engagement.load path={self.engagement_log_path} entries={len(data)}")
                 self.logger.log({
                     'event': 'spike_engagement_loaded', 'component': 'spike',
@@ -203,9 +223,9 @@ class SpikeProcessor:
         with self._mut:
             return dict(self.engagement_log)
 
-    def log_engagement(self, channel_id: int):
+    def log_engagement(self, channel_id: str):
         with self._mut:
-            self.engagement_log[channel_id] = datetime.now()
+            self.engagement_log[str(channel_id)] = datetime.now()
         self._saver.request()
 
     def get_recent_surfaces(self) -> List[Surface]:
@@ -229,11 +249,11 @@ class SpikeProcessor:
             self.logger.warning(f'dmn.spike.fetch.err channel={channel.id} msg={exc}')
             return []
 
-    async def prefetch_surfaces(self, surfaces: List[Surface]) -> Dict[int, ChannelMessageBuffer]:
+    async def prefetch_surfaces(self, surfaces: List[Surface]) -> Dict[str, ChannelMessageBuffer]:
         """Batch fetch messages for all surfaces at max_expansion count (one API call per channel)."""
-        buffers: Dict[int, ChannelMessageBuffer] = {}
+        buffers: Dict[str, ChannelMessageBuffer] = {}
 
-        async def fetch_one(surface: Surface) -> Tuple[int, ChannelMessageBuffer]:
+        async def fetch_one(surface: Surface) -> Tuple[str, ChannelMessageBuffer]:
             channel_id = surface.channel.id
             msgs = await self.fetch_channel_messages(surface.channel, self.config.max_expansion)
             return channel_id, ChannelMessageBuffer(
@@ -539,7 +559,7 @@ class SpikeProcessor:
                 f"  {truncate_middle(surface.compressed, max_tokens=240)}"
             )
         related_lines = [
-            f"- user_id={user_id}; name=@{getattr(user, 'name', user_id)}"
+            f"- user_id={user_id}; name=@{_handle(user)}"
             for user_id, user in user_by_id.items()
         ]
 
@@ -646,7 +666,7 @@ class SpikeProcessor:
                         self.log_engagement(sent_message.channel_id)
                     result = {
                         "sent": True, "user_id": user_id,
-                        "user_name": getattr(user, "name", user_id), "content": content,
+                        "user_name": _handle(user), "content": content,
                     }
                     finish(execution, result=result)
                     return result

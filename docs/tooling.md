@@ -1,194 +1,52 @@
-# TOOLS.md — Instruments for the Animated Skeleton
+# Tools
 
-> razor parts for the mind’s darkroom. minimal, modular, mean.
+Tools in `agent/tools/` come in three kinds:
 
----
+- **Pipeline helpers** that the code calls for the agent: fetching a link, decoding
+  an attachment, fitting text into a budget. The model never calls these directly.
+- **Model tools** that the model can call during a reply or a background episode:
+  TODO lists, the bookshelf, SPIKE's actions, and relational-self revision.
+- **Repository helpers** behind the `index_repo`, `ask_repo` and `repo_file_chat`
+  commands.
 
-## Chronpression — Chronomic Text Filter
+## Pipeline helpers
 
-**Role:** lexical gate. binarizes signal vs chatter; dedups echoes. 
+### webSCRAPE: links in messages
 
-### What it does
-
-* Bimodal significance filter: keeps **novel** (rare) and **significant** (very frequent) words; erases the mushy middle.
-* Preserves punctuation/spacing; removes **consecutive duplicate words**.
-* Ships as a function and a CLI.
-
-### API (import)
-
-```python
-from chronpression import chronomic_filter
-t = chronomic_filter(text, alpha=0.3, beta=3.0)
-```
-
-### CLI (quick)
-
-```
-# light  : -a 0.3 -b 3.0
-# medium : -a 0.2 -b 4.0
-# heavy  : -a 0.1 -b 6.0
-python chronpression.py -i in.txt -o out.txt -a 0.3 -b 3.0
-```
-
-### Knobs
-
-* `alpha` → novelty threshold (lower = more things count as novel)
-* `beta`  → significance threshold (higher = only the truly frequent survive)
-
-### Use it when
-
-* Pre-conditioning long scrapes/transcripts.
-* Purging filler before embedding/rerank.
-
----
-
-## discordGITHUB — Repo Index & Retrieval
-
-**Role:** pull code in, crack it open, make it searchable. Asynchronous, cached, extension-aware. 
-
-### What it does
-
-* Fetches repo structure/files via GitHub API (1 MB guard on direct file fetch).
-* Cleans → tokenizes → builds a lightweight **inverted index** (stopworded).
-* Caches index via `CacheManager` (`repo_index.pkl`) per-bot.
-* Async background indexing with branch + depth controls.
-* Honors `config.files.allowed_extensions`.
-
-### Primitives
+`agent_core` calls `scrape_webpage` for every URL in a message, in parallel with
+memory search.
 
 ```python
-from discordGITHUB import Github, GitHubRepo, RepoIndex, start_background_processing
-
-repo = GitHubRepo(token, "owner/name")
-idx  = RepoIndex(bot_name="agent", max_depth=3)
-await start_background_processing(repo.repo, idx, max_depth=3, branch="main")  # builds cache
-
-hits = await idx.search_repo_async("vector rerank amygdala", k=5)  # [(path, score), ...]
+from tools.webSCRAPE import scrape_webpage
+result = await scrape_webpage(url, cache=runtime.cache, user_id=user_id)
 ```
 
-### Knobs
+It returns a dict with `url`, `title`, `description`, `content`, `content_type`,
+`error_info` and `image_paths`.
 
-* **Traversal:** `max_depth`, `branch`
-* **Filtering:** `config.files.allowed_extensions`
-* **Cache ops:** `idx.save_cache()`, `idx.clear_cache()`
+- `content_type` is `text/html`, `youtube`, `twitter`, `html_preview` (raw HTML
+  preview when extraction failed) or `none` (nothing fetched). It is never an error
+  type, and `error_info` is always `{}`. Details go to the log.
+- **YouTube**: metadata and subtitles through `yt_dlp`, de-duplicated into a
+  transcript. **Twitter/X**: the tweet. **Pages**: the main article text, with a
+  Playwright fallback for JavaScript-heavy pages when Playwright and Chromium are
+  installed (`python -m playwright install chromium`).
+- With a `cache`, thumbnails and page images are downloaded (up to 4), and the
+  local paths are returned in `image_paths`. The core sends them to vision models.
+- Long content is chronpressed in parallel chunks, at a strength chosen to hit its
+  token target (between 0.3 and 0.92). Fields are then capped: title 50 tokens,
+  description 125, content 12,500, transcript 15,000, preview 2,500. The middle is
+  cut, keeping about 40% at each end.
 
-### Guarantees
+### anyDOCER: document attachments
 
-* Non-blocking background crawl; sets a readiness event when done.
-* Tolerates binary/decoding errors; logs, skips, continues.
-
----
-
-## discordSUMMARISER — Channel & Thread Digest
-
-**Role:** compress a room into a paragraph; respect names, count heat, keep vibe. 
-
-### What it does
-
-* Walks **main channel** + **threads** (up to `max_entries`).
-* Tracks **participants**, **file types**, and content shards.
-* Sanitizes Discord mentions → readable names.
-* Builds a summary prompt from your `prompt_formats['summarize_channel']` and `system_prompts['channel_summarization']`.
-* **Temperature** auto-scaled from **amygdala_response/100**.
-
-### Primitive
-
-```python
-from discordSUMMARISER import ChannelSummarizer
-
-summ = ChannelSummarizer(bot, prompt_formats, system_prompts, max_entries=100)
-txt  = await summ.summarize_channel(channel_id)  # returns formatted summary string
-```
-
-### Inputs/Outputs
-
-* **In:** live Discord history objects; your prompt templates.
-* **Out:** single formatted summary: participants, files, content synthesis.
-
-### Notes
-
-* Reverses chunks before summarizing (recent last → model sees latest last).
-* Fails soft: returns inline error text if LLM call blows up.
-
----
-
-## webSCRAPE — Single-Entry Async Scraper
-
-**Role:** one door, six keys. You pass URLs; it returns clean, uniform artifacts. YouTube-aware. Compression-savvy. 
-
-### Contract (always)
-
-Returns a dict:
-
-```python
-{ "url", "title", "description", "content", "content_type", "error_info" }
-```
-
-* `content_type ∈ {"text/html","youtube","html_preview","none"}`
-* `error_info` is **always {}** (silent-error policy; details live in logs)
-
-### Branches
-
-* **YouTube**: detects via multiple patterns; uses `yt_dlp`; fetches subs (VTT or m3u8), **dedups lines**, then **chronomic_filter**; emits Markdown: title, channel, duration, views, description, transcript.
-* **HTML**: fetches with UA + 15s timeout, strips UI junk; prefers `<article/main>` or significant text blocks; **chronomic_filter** on body; falls back to **raw HTML preview** safely.
-
-### Token Discipline
-
-* Title ≤ 50 tokens, description ≤ 125, content ≤ 12.5k, transcripts ≤ 15k, preview ≤ 2.5k.
-* Middle-truncate with **head/tail preservation** (~40 % head + 40 % tail).
-
-### Primitive
-
-```python
-from webSCRAPE import scrape_webpage
-res = await scrape_webpage(url)  # awaitable; returns the dict above
-```
-
-### Guarantees
-
-* Never returns an “error” content type.
-* Normalizes Unicode, unescapes HTML, de-noises punctuation soup.
-* Plays nice with downstream token budgets (`tokenizer.count/encode/decode`).
-
----
-
-## anyDOCER — Single-Entry Document Decoder
-
-**Role:** binary documents in, Markdown out. Wraps `anydoc` (firecrawl/anydoc) so a shared `.pdf`/`.docx`/`.xlsx` enters context the same way a `.txt` attachment does.
-
-### Contract (always)
-
-Returns a dict:
-
-```python
-{ "filename", "content", "content_type", "doc_format", "error_info" }
-```
-
-* `content_type ∈ {"document","none"}`
-* `error_info` is **always {}** (silent-error policy; details live in logs)
-* `doc_format` is the detected format (`"pdf"`, `"docx"`, …) or `""` when nothing decoded
-
-### Detection
-
-* Format comes from the **bytes**, not the extension — a mislabeled upload still converts.
-* Signature-less formats (CSV) have no magic bytes; the extension is the fallback hint.
-* 17 extensions across 8 families: Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, PDF.
-
-### Token Discipline
-
-* Decoding is **not** budgeting. `decode_bytes` returns the whole document.
-* Attachment ingestion uses `files.chronpress_target_chars` (default 8,000 characters) as its only budget. Text within budget passes through unchanged.
-* With `files.use_chronpression=true` (default), text above budget is chronpressed. The target is approximate; compression output is never additionally truncated.
-* With `files.use_chronpression=false`, text above budget retains its beginning and end, replacing the middle with `...` within the same character budget. This applies equally to plain text and decoded documents.
-* Mixed-media prompts and attachment reflection reuse that prepared text without additional cuts. `text_ingestion_mode`, `truncate_length`, and `chronpress_threshold` have been removed; update existing attachment overrides to the two settings above. The DMN compression flag is independent.
-* Compression is **chunked** (split on blank lines so Markdown tables/lists stay intact) — large PDFs never hit `chronomic_filter` in a single shot.
-
-### Primitives
+Decodes binary documents to Markdown so a `.pdf`, `.docx` or `.xlsx` enters context
+the same way a `.txt` does. It wraps `anydoc`.
 
 ```python
 from tools.anyDOCER import decode_bytes, is_document, prepare_attachment_text
 
-if is_document(att.filename, att.content_type):      # routing gate
+if is_document(att.filename, att.content_type):
     doc = await decode_bytes(data, att.filename)
     if doc["content_type"] != "none":
         content = await prepare_attachment_text(
@@ -196,55 +54,85 @@ if is_document(att.filename, att.content_type):      # routing gate
             use_chronpression=config.files.use_chronpression)
 ```
 
-CLI: `python -m tools.anyDOCER -i report.pdf -c -v`
+- `decode_bytes` returns `filename`, `content`, `content_type` (`document` or `none`),
+  `doc_format` (`pdf`, `docx`, …) and `error_info` (always `{}`). It never raises.
+  Encrypted, corrupt and oversized files come back as `none`, and the agent says it
+  could not read them.
+- The format is detected from the bytes, so a mislabelled upload still converts.
+  CSV has no signature, so its extension is used. Supported: Word, PowerPoint,
+  Excel, OpenDocument, RTF, EPUB, CSV and PDF.
+- Decoding is not budgeting. `prepare_attachment_text` applies the one budget,
+  `files.chronpress_target_chars` (default 8,000 characters). Text within budget
+  passes unchanged. Above it, text is chronpressed in blank-line chunks (so tables
+  and lists stay intact) when `files.use_chronpression` is on (the default).
+  Otherwise the middle is replaced with `...`. Plain-text attachments get the same
+  treatment.
+- CLI, from `agent/`: `python -m tools.anyDOCER -i report.pdf -c -v`.
 
-### Guarantees
+### chronpression: fitting text into a budget
 
-* Never raises — every failure path returns `content_type="none"`.
-* Encrypted, malformed, and oversized inputs are logged and skipped, not fatal.
-* Degrades gracefully when `anydoc` is not installed (`ANYDOC_AVAILABLE=False`).
-
----
-
-## How they interlock (fast sketch)
-
-* **webSCRAPE → chronpression:** transcripts/articles get bimodal filtered before downstream LLMs touch them.  
-* **anyDOCER → chronpression:** anyDOCER is the *decoder* (bytes → Markdown), chronpression the *budgeter* (long Markdown → context-sized). They compose; they don't compete.  
-* **discordGITHUB → cache/index → query:** background job builds a lightweight IR; queries are cheap and immediate. 
-* **discordSUMMARISER → prompts + amygdala:** summarizer temperature flows from state; templates stay external. 
-
----
-
-## Minimal Recipes
-
-### Scrape & Summarize a Link Drop (DM or Channel)
+Lossy, local compression with no model call. It keeps the rarer, locally salient
+words in their original order, so the model can rebuild the gist. Full description
+and limits: [chronpression](chronpression.md).
 
 ```python
-urls=[...]
-blobs=[await scrape_webpage(u) for u in urls]
-text="\n\n".join(b["content"] for b in blobs if b["content"])
-out = chronomic_filter(text,0.3,3.0)
+from tools.chronpression import chronomic_filter, fit_compressed_units, stats
+
+short = chronomic_filter(text, compression=0.6, fuzzy_strength=1.0, horizon=6,
+                         protected_labels=("@Jane Doe",))
+fitted = fit_compressed_units(short, 4096)     # whole units, under a token budget
+print(stats(text, short))
 ```
 
- 
+- `compression` (0–1) is a removal strength, not an exact ratio. 0 returns the input
+  unchanged, and above 0.8 the output becomes telegram-style pidgin.
+  `fuzzy_strength` (0–2) controls an extra pass that drops near-duplicate and
+  function words. `horizon` is the word window used to judge salience.
+- Code, URLs, mentions, quantities, quoted text and `protected_labels` are kept
+  exactly (`chron_spans.py` masks and restores them). Surrounding prose can still lose
+  meaning at high strength.
+- Used by webSCRAPE, anyDOCER, conversation-history compression
+  (`conversation.context_compression_enabled`), SPIKE's surface summaries, and the
+  DMN's optional no-model mode (`dmn.use_chronpression`).
+- CLI: `python agent/tools/chronpression.py -i in.txt -o out.txt -c 0.6 -f 1.0 -v`.
 
-### Index a Repo, Answer a Code Question
+## Model tools
 
-```python
-repo=GitHubRepo(token,"o/n")
-idx=RepoIndex("agent",3)
-await start_background_processing(repo.repo,idx,3,"main")
-hits=await idx.search_repo_async("memory rerank prune",5)
-```
+The model sees these as function tools. Each family builds an `AgentToolBundle`
+(`tools/bundle.py`): a list of `ToolSpec`s plus the async functions that implement
+them. `tools/factory.py` binds the bundles to the current speaker for each reply
+(`foreground_tools`) and to the agent itself for SPIKE (`background_tools`).
+`merge_tool_bundles` refuses duplicate names, because the names are what the model
+sees. The binding rules are in [hooks](HOOKS.md#71-request-bound-tools).
 
+| Family | Tools | Available in | Notes |
+|---|---|---|---|
+| TODO (`tools/todos/`) | `todo_list`, `todo_add`, `todo_remove`, `todo_set_goal`, `todo_clear`, `todo_share` | replies, SPIKE | One shared database (`todo.database_path`). The acting person comes from the message and cannot be set by tool arguments. Lists of other people need a sharing grant. Turned off by `todo.enabled = false`. |
+| Bookshelf (`tools/bookshelf/`) | `bookshelf_status`, `bookshelf_list`, `bookshelf_begin`, and `bookshelf_add` when a PDF/EPUB is attached | replies, SPIKE (without `bookshelf_add`) | Per-agent library. READER also uses `bookshelf_begin` to choose a book. See [bookshelf](bookshelf.md). |
+| SPIKE actions (`dmn/spike.py`) | `spike_reach_channel`, `spike_message_user`, `spike_search_user_memories`, `spike_choose_silence` | SPIKE only | Each is offered only when eligible, and at most one outward message goes out per episode. See [SPIKE](spike.md). |
+| Relational self (`tools/selves/`) | `self_revise` | self-consolidation only | Saves a revised relational-self document. See [relational self](relational_self.md). |
 
+To add a family:
+1. Write `build_<name>_tool_bundle(service, context)` that returns an `AgentToolBundle`.
+2. Merge it in `foreground_tools` and/or `background_tools`.
+3. Take the acting identity from the request context, never from tool arguments.
 
-### Summarize a Busy Channel
+## Repository helpers (discordGITHUB)
 
-```python
-txt=await ChannelSummarizer(bot,prompt_formats,system_prompts,200).summarize_channel(cid)
-```
+Despite the name, nothing here is Discord-specific. The repo commands in
+`agent_commands.py` use it on every host.
 
+- `GitHubRepo(token, "owner/name")` wraps PyGithub. `get_file_content(path)` refuses
+  files over 1 MB.
+- `RepoIndex(agent_name)` is a small keyword index over the repository's files,
+  cached at `cache/<agent>/repo_index/repo_index.pkl`. `search_repo_async(query, k)`
+  returns `[(path, score), …]`.
+- `process_repo_contents(repo, "", index, branch=...)` walks the repository and
+  indexes files whose extension is in `files.allowed_extensions`.
+- Needs `GITHUB_TOKEN_<AGENT>` (or `GITHUB_TOKEN`) and `api.github_repo`.
 
+## Unused
 
----
+`discordSUMMARISER.py` (`ChannelSummarizer`) is no longer called. The `summarize`
+command reads history through the surface gateway and prompts the model directly
+in `agent_commands.py`. `discordGITHUB.start_background_processing` is also unused.

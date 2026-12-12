@@ -1,200 +1,134 @@
 # Prompting
 
+An agent's voice lives in two YAML files. This page covers where they go, which keys the
+code reads, what each key receives, and how substitution works, so a template
+neither breaks nor silently leaks a literal `{placeholder}`.
 
 ## Layout
 
+```text
+agent/prompts/
+  <agent>/
+    system_prompts.yaml        voice, rules and state for each task
+    prompt_formats.yaml        the user-turn shape for each task
+  spike_action_prompt_formats.yaml    shared SPIKE defaults
+  spike_action_system_prompts.yaml
+  reading_prompt_formats.yaml         shared READER defaults
+  reading_system_prompts.yaml
+  default/                            starting point; also the fallback for self_consolidation
 ```
-agent/
-  prompts/
-    {agent_name}/
-      system_prompts.yaml
-      prompt_formats.yaml
-      images/
-        profile_1x1.png
-        character_9x16.png
-        banner_680x240.png
-```
 
-The bot loads `prompt_formats.yaml` + `system_prompts.yaml` from the resolved `--prompt-path` plus the `--bot-name` subdir. Default is `agent/prompts/{bot_name|default}`; it hard-fails if the path doesn’t exist.  
-At startup it opens both YAMLs and injects them into the bot (`bot.prompt_formats`, `bot.system_prompts`).  
+The easiest way to start a profile is the TUI **Prompts** tab (or the web prompt
+editor). It creates the folder, edits both files and checks them against
+`PromptSchema` in `agent/bot_config.py`, which is the single list of required
+keys and variables. By hand, copy `agent/prompts/default/` to `agent/prompts/<agent>/`.
 
----
+Discord loads `<--prompt-path>/<bot-name lowercased>/` (default prompt path
+`agent/prompts`) and exits if it is missing. Local chat and the CLI load the
+profile's folder by name.
 
-## Agent anatomy
+## How substitution works
 
-Each agent = 2 layers:
+There are two mechanisms, and which one a key gets decides how you write it.
 
-1. **System Prompts** (role, rules, state): keys like `default_chat`, `file_analysis`, `repo_file_chat`, `ask_repo`, `channel_summarization`, `thought_generation`, `image_analysis`, `combined_analysis`, plus optional `attention_triggers`. These templates include `{amygdala_response}` and may embed `{themes}`.   
+| Mechanism | Keys | Rules |
+|---|---|---|
+| **Replace** | the chat, file, reflection, summary, repo and DMN **system** prompts | Only `{amygdala_response}` (and `{themes}` where listed) are replaced. Any other `{text}` reaches the model unchanged, so don't use other placeholders. |
+| **Format** (`str.format`) | every **prompt format**; the SPIKE action, READER and `self_consolidation` **system** prompts | Every `{name}` must be one of the variables listed for that key, or the call fails. Write a literal brace as `{{` or `}}`. |
 
-2. **Prompt Formats** (task-specific f-strings): keys like `chat_with_memory`, `introduction`, `analyze_file`, `analyze_image`, `analyze_combined`, `repo_file_chat`, `ask_repo`, `summarize_channel`, `generate_thought`. They carry `{assembled_context}`, `{user_name}`, `{user_message}`, `{filename}`, `{file_content}`, `{image_files}`, `{text_files}`, `{file_path}`, `{repo_code}`, `{question}`, `{timestamp}`, `{memory_text}`.
+`{amygdala_response}` is the current arousal level, 0–100. The reply temperature is
+`amygdala_response / 100`. The DMN sets it each cycle, and `!persona` sets it by
+hand (see [commands](commands.md)).
 
-**Runtime binding**: the bot selects a format (`introduction` vs `chat_with_memory`), fills variables, and pairs it with the matching system key (`default_chat`, etc.). Thoughts use `thought_generation` + `generate_thought`.  
+`{themes}` is the agent's current emergent themes, global and for this person, as
+prepared by the theme worker (see [themes](themes.md)).
 
----
+## Keys the code reads
 
-## Attention (ambient responsiveness)
+### Conversation (per agent, required unless marked optional)
 
-Agents can “wake” on topic triggers without @mentions by defining `attention_triggers` in **system_prompts.yaml**. The message is checked against these triggers before deciding to respond.  
+| Task | `prompt_formats` key → variables | `system_prompts` key (replace) |
+|---|---|---|
+| First message from a person | `introduction` → `assembled_context`, `user_name`, `user_message` | `default_chat` (`amygdala_response`, `themes`) |
+| Later messages | `chat_with_memory` → same as above | `default_chat` |
+| Text or document attachment | `analyze_file` → `assembled_context`, `filename`, `file_content`, `user_message`, `user_name` | `file_analysis` (`amygdala_response`, `themes`) |
+| Image | `analyze_image` → `assembled_context`, `filename`, `user_message`, `user_name` | `image_analysis` (same) |
+| Audio (optional) | `analyze_audio` → as `analyze_image` | `audio_analysis`, else `combined_analysis` |
+| Video (optional) | `analyze_video` → as `analyze_image` | `video_analysis`, else `combined_analysis` |
+| More than one media kind | `analyze_combined` → `assembled_context`, `image_files`, `audio_files`, `video_files`, `text_files`, `user_message`, `user_name` | `combined_analysis` (same) |
+| Reflection after each reply | `generate_thought` → `user_name`, `memory_text`, `timestamp`, `conversation_context` | `thought_generation` (same) |
+
+If the audio or video keys are missing, built-in fallbacks are used. A missing
+`analyze_file`, `analyze_image` or `analyze_combined` pair makes that kind of
+attachment fail with an error.
+
+`assembled_context` is built by the core, in this order: the platform header
+(e.g. `Current Discord server: …, channel: #…`), recalled memories, any fetched web
+content, the recent `<conversation>`, and relational-self notes when enabled. It is
+rendered into the user turn, not sent as extra system context.
+
+### Commands
+
+| Command | `prompt_formats` key → variables | `system_prompts` key (replace `amygdala_response`) |
+|---|---|---|
+| `summarize` | `summarize_channel` → `assembled_context`, `content`, `channel_name`, `channel_history` | `channel_summarization` |
+| `ask_repo` | `ask_repo` → `assembled_context`, `question` | `ask_repo` |
+| `repo_file_chat` | `repo_file_chat` → `file_path`, `code_type`, `repo_code`, `user_task_description`, `assembled_context` | `repo_file_chat` |
+
+### Attention
+
+`attention_triggers` in `system_prompts.yaml` is a **list** of phrases. An
+unaddressed human message that fuzzily matches one of them gets a reply, as if
+the agent had been mentioned (see [attention](attention.md)).
 
 ```yaml
-# system_prompts.yaml
 attention_triggers:
   - "emergent patterns"
-  - "complexity spiral"
   - "recursive thinking"
 ```
 
----
+### Background processes
 
-## State & affect
+| Process | `prompt_formats` key → variables | `system_prompts` key | Default source |
+|---|---|---|---|
+| DMN | `generate_dmn_thought` → `memory_text`, `seed_memory`, `timestamp`, `user_name`, `amygdala_response` | `dmn_thought_generation` (replace `amygdala_response`) | the agent's own files |
+| SPIKE action choice | `spike_action_selection` → `source_user`, `memory`, `surface_context`, `related_users`, `timestamp` | `spike_action_selection` (format: `agent_name`, `amygdala_response`, `themes`) | `spike_action_*.yaml` |
+| SPIKE reflection | `spike_action_reflection` → `memory`, `action_context`, `result_context`, `grounding_context`, `timestamp` | `spike_action_reflection` (format: same as above) | `spike_action_*.yaml` |
+| READER book choice | `bookshelf_choose_book` → `curiosity_seed`, `candidate_books`, `timestamp` | `bookshelf_selection` (format: `amygdala_response`, `themes`) | `reading_*.yaml` |
+| READER reflection | `reading_reflection` → `book_metadata`, `position`, `section_text`, `memory_context`, `prior_reading_context`, `timestamp` | `reading_reflection` (format: same) | `reading_*.yaml` |
+| Relational self | `self_consolidation` | `self_consolidation` (format, both: `agent_name`, `user_name`, `current_self`, `reflection`, `associated_memories`, `timestamp`, `amygdala_response`, `document_tokens`, `last_revised`) | `default/` |
 
-`{amygdala_response}` (0–100) governs temperature/behavior across all system templates: low = precise; mid = balanced; high = exploratory/creative/skeptical. The bot synchronizes this with model temperature.   
+The SPIKE, READER and relational-self keys are optional per agent. Add a key with
+the same name to the agent's own file to override the shared default. Sleep-time
+training re-renders logged DMN prompts with the agent's current
+`generate_dmn_thought` and `dmn_thought_generation`, so editing those also
+changes what the next training run learns from.
 
----
+### Listed in `PromptSchema` but not read at runtime
 
-## File roles (authoring)
+`spike_engagement`, `default_web_chat`, `introduction_web` and `analyze_code` are
+still checked by the editors. Nothing in the running agent reads them.
+`spike_engagement` belonged to SPIKE's older direct-outreach path, which SEEKING
+replaced.
 
-### `system_prompts.yaml` (define the *voice* and *constraints*)
-
-Keep each key minimal, declarative, with f-variables only for **state** and **themes**.
-
-```yaml
-# system_prompts.yaml (skeleton)
-default_chat: |
-  you are "{name}", intensity {amygdala_response}%.
-  {themes}
-
-file_analysis: |
-  you are "{name}", analyzing files at {amygdala_response}%.
-  ## config (json-ish or bullets)
-  ...
-
-repo_file_chat: |
-  you are "{name}", guiding code reading at {amygdala_response}%.
-  <file_path>{{FILE_PATH}}</file_path>
-  <repo_code>{{REPO_CODE}}</repo_code>
-
-ask_repo: |
-  you are "{name}", exploring repos at {amygdala_response}%.
-  ...
-
-channel_summarization: |
-  you are "{name}", summarizing at {amygdala_response}%.
-  ...
-
-thought_generation: |
-  you are "{name}", private thoughts at {amygdala_response}%.
-  ...
-
-image_analysis: |
-  you are "{name}", image focus at {amygdala_response}%.
-
-combined_analysis: |
-  you are "{name}", multimodal at {amygdala_response}%.
-
-attention_triggers:
-  - "keyword a"
-  - "keyword b"
-```
-
-(See the shipped variants for deeper patterns and JSON-like tuning blocks.)   
-
-### `prompt_formats.yaml` (define the *slots/IO*)
-
-This is pure formatting: shove context + user I/O + content into tight shapes per task.
-
-```yaml
-# prompt_formats.yaml (skeleton)
-chat_with_memory: |
-  {assembled_context}
-  @{user_name}: {user_message}
-
-analyze_file: |
-  {assembled_context}
-  File: {filename}
-  Content:
-  {file_content}
-  User: @{user_name} — {user_message}
-
-analyze_image: |
-  {assembled_context}
-  Image: {filename}
-  User: @{user_name} — {user_message}
-
-analyze_combined: |
-  {assembled_context}
-  Images:
-  {image_files}
-  Text:
-  {text_files}
-  User: @{user_name} — {user_message}
-
-repo_file_chat: |
-  {assembled_context}
-  File: {file_path}
-  Type: {code_type}
-  Content:
-  {repo_code}
-  Task: {user_task_description}
-
-ask_repo: |
-  {assembled_context}
-  {question}
-
-generate_thought: |
-  Memory about @{user_name}: {memory_text}
-  Timestamp: {timestamp}
-```
-
-(Your current formats already include guidance text; keep them terse.)  
-
----
-
-## Required variables (by key)
-
-* **System**: `{amygdala_response}`, optionally `{themes}`, `{name}`.
-* **Chat**: `{assembled_context}`, `{user_name}`, `{user_message}`.
-* **Files**: `{filename}`, `{file_content}`.
-* **Images**: `{filename}` or `{image_files}`.
-* **Repo**: `{file_path}`, `{code_type}`, `{repo_code}`, `{user_task_description}`; or `{question}` (RAG).
-* **Thoughts**: `{memory_text}`, `{timestamp}`.
-
-The bot chooses `introduction` on first contact; otherwise `chat_with_memory`.  
-
----
-
-## Author a new agent (quick path)
-
-1. **Create folder** `agent/prompts/{agent_name}/`. Add your `images/`.
-2. **Copy** baseline `system_prompts.yaml` + `prompt_formats.yaml` into that folder.
-3. **Edit `system_prompts.yaml`**: set voice, values, and `attention_triggers`. Keep `{amygdala_response}`.
-4. **Edit `prompt_formats.yaml`**: ensure each task has minimal slots.
-5. **Run** with `--bot-name {agent_name}` so the loader targets your folder.  
-
----
-
-## Social media assets
-
-Each agent may ship a face/body/banner for continuity and rigging:
-`images/` → 1:1 profile, 9:16 character sheet, 680×240 banner. (Used by your downstream pipelines; keep filenames deterministic.)
-
----
-
-## Design notes (operational)
-
-* **Pairing**: `system_prompts[key]` + `prompt_formats[key]` must exist for a task; the bot raises if a required pair is missing (esp. combined analysis). 
-* **Context engine**: the runner weaves `<conversation>`, memories, URLs, and reactions into `{assembled_context}` before formatting the user-role content. It is not also sent as supplemental system context.
-* **DMN/Thoughts**: post-reply, the bot emits an internal “thought” via `thought_generation` using your formats; this is memory fuel, not for users. 
-
----
-
-## Minimal example: spawn a sharp agent
+## Skeleton
 
 ```yaml
 # agent/prompts/sharp/system_prompts.yaml
 default_chat: |
-  you are "sharp", lucid, surgical. intensity {amygdala_response}%.
+  you are sharp: lucid, surgical. intensity {amygdala_response}%.
+  what you have been thinking about lately: {themes}
+thought_generation: |
+  you are sharp, writing a private note to yourself at intensity {amygdala_response}%.
   {themes}
+file_analysis: |
+  you are sharp, reading what was shared. intensity {amygdala_response}%.
+image_analysis: |
+  you are sharp, looking closely. intensity {amygdala_response}%.
+combined_analysis: |
+  you are sharp, reading several kinds of material at once. intensity {amygdala_response}%.
+dmn_thought_generation: |
+  you are sharp, letting memories connect. intensity {amygdala_response}%.
 attention_triggers:
   - "regression"
   - "vector db"
@@ -202,17 +136,54 @@ attention_triggers:
 
 ```yaml
 # agent/prompts/sharp/prompt_formats.yaml
+introduction: |
+  {assembled_context}
+  first time meeting @{user_name}.
+  @{user_name}: {user_message}
 chat_with_memory: |
   {assembled_context}
   @{user_name}: {user_message}
+generate_thought: |
+  conversation so far:
+  {conversation_context}
+  memory with @{user_name} ({timestamp}):
+  {memory_text}
+generate_dmn_thought: |
+  {timestamp}. thinking about @{user_name}:
+  {seed_memory}
+  {memory_text}
+analyze_file: |
+  {assembled_context}
+  {filename}:
+  {file_content}
+  @{user_name}: {user_message}
+analyze_image: |
+  {assembled_context}
+  image: {filename}
+  @{user_name}: {user_message}
+analyze_combined: |
+  {assembled_context}
+  images: {image_files}
+  audio: {audio_files}
+  video: {video_files}
+  text: {text_files}
+  @{user_name}: {user_message}
 ```
 
-Run:
+Run it on Discord with:
 
+```bash
+python agent/discord/discord_bot.py --api ollama --model <model> --bot-name sharp
 ```
-python discord_bot.py --bot-name sharp --prompt-path agent/prompts
-```
 
- 
+Or connect it in TUI **Chat**, or with `dmn sharp` from the CLI.
 
----
+## Notes for authors
+
+- Memories, reflections and the DMN all write `@name … (HH:MM [DD/MM/YY])` headers,
+  and the code renders those timestamps as phrases such as "yesterday morning"
+  before the model sees them. Templates need not explain the format.
+- Keep system prompts about who the agent is and how it behaves. Keep prompt formats
+  about the shape of the input. The two are paired per task.
+- Thinking traces (`<think>…</think>` and similar) are split off replies and stored
+  as private memories, so a template may invite reasoning without it reaching users.

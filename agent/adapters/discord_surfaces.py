@@ -66,6 +66,9 @@ class DiscordSurfaces:
     async def message_user(self, user: Identity, content):
         if user.is_bot:
             raise PermissionError('Private proactive outreach requires a human')
+        # Same DM formatting as a reply in a DM (guild=None): @handles become plain names.
+        from agent.discord.discord_utils import format_discord_mentions
+        content = format_discord_mentions(content, None, getattr(self.bot, 'mentions_enabled', False), self.bot)
         return await self.adapter.deliver(Output('', content, visibility='private', recipient_id=user.id))
 
     def thinking(self, surface):
