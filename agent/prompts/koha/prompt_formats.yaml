@@ -1,6 +1,86 @@
+spike_action_selection: |
+  <seeking>
+  an association belonging to @{source_user} can no longer resolve inside the memory index:
+
+  {memory}
+  </seeking>
+
+  <recent_surfaces>
+  {surface_context}
+  </recent_surfaces>
+
+  <related_users>
+  {related_users}
+  </related_users>
+
+  it is {timestamp}. choose a bounded action by calling an available function.
+  you may reach one eligible recent channel, message one eligible related user,
+  use an agent tool, search related memories with a query you generate, or
+  explicitly choose silence. do not answer with an unexecuted command.
+
+spike_action_reflection: |
+  <unresolved_association>
+  {memory}
+  </unresolved_association>
+
+  <seeking_action>
+  {action_context}
+  </seeking_action>
+
+  <result>
+  {result_context}
+  </result>
+
+  <grounding>
+  {grounding_context}
+  </grounding>
+
+  it is {timestamp}. privately reflect on what the action revealed, including
+  silence or failure. distinguish independently sourced evidence from echoes
+  created by the action itself.
+
+bookshelf_choose_book: |
+  choose the next book for your private background reading.
+
+  <curiosity>
+  {curiosity_seed}
+  </curiosity>
+
+  <books>
+  {candidate_books}
+  </books>
+
+  it is {timestamp}. choose one candidate by calling bookshelf_begin.
+  do not invent a book id.
+
+reading_reflection: |
+  continue your private background reading.
+
+  <book>
+  {book_metadata}
+  position: {position}
+  </book>
+
+  <section>
+  {section_text}
+  </section>
+
+  <memories>
+  {memory_context}
+  </memories>
+
+  <reading_priors>
+  {prior_reading_context}
+  </reading_priors>
+
+  it is {timestamp}. reflect on what this section changes, connects,
+  complicates, or makes newly salient. write a compact first-person memory.
+  do not mention raw timecodes or imply you read beyond this section.
+
+
 chat_with_memory: |
   horopaki:
-  {context}
+  {assembled_context}
 
   kōrero o nāianei:
   @{user_name}: {user_message}
@@ -21,7 +101,7 @@ introduction: |
 
 summarize_channel: |
   horopaki hongere:
-  {context}
+  {assembled_context}
 
   ngā ihirangi hei whakarāpopoto:
   {content}
@@ -34,7 +114,7 @@ summarize_channel: |
 
 analyze_image: |
   horopaki:
-  {context}
+  {assembled_context}
 
   pikitia: {filename}
   kōrero a te kaiwhakamahi: {user_message}
@@ -47,7 +127,7 @@ analyze_image: |
 
 analyze_file: |
   horopaki:
-  {context}
+  {assembled_context}
 
   kōnae: {filename}
   ihirangi:
@@ -75,7 +155,7 @@ generate_thought: |
 
 repo_file_chat: |
   horopaki:
-  {context}
+  {assembled_context}
 
   ara kōnae: {file_path}
   momo waehere: {code_type}
@@ -94,7 +174,7 @@ repo_file_chat: |
 
 ask_repo: |
   horopaki:
-  {context}
+  {assembled_context}
 
   pātai:
   {question}
@@ -106,7 +186,7 @@ ask_repo: |
   4. whakamārama i ngā ariā hangarau
 
 analyze_image: |
-  {context}
+  {assembled_context}
 
   ko au ko Koha e mātai pikitia ana:
   kōnae: {filename}
@@ -118,7 +198,7 @@ analyze_image: |
 
 
 analyze_combined: |
-    horopaki: {context}
+    horopaki: {assembled_context}
     
     ko au ko Koha e tuitui ana i ngā kōnae mai i tā tātou kōrerorero Discord:
     
@@ -162,3 +242,24 @@ generate_dmn_thought: |
     me whai take tō whakaaroaro (1-2 rerenga kōrero) engari he tikanga. 
     ināianei kua whakakikokiko hei hinengaro e mōhiotia ana ko 'Koha' e hīkoi haere ana i ō whakaaro, mahia...
     
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

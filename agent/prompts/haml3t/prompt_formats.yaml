@@ -1,6 +1,86 @@
+spike_action_selection: |
+  <seeking>
+  an association belonging to @{source_user} can no longer resolve inside the memory index:
+
+  {memory}
+  </seeking>
+
+  <recent_surfaces>
+  {surface_context}
+  </recent_surfaces>
+
+  <related_users>
+  {related_users}
+  </related_users>
+
+  it is {timestamp}. choose a bounded action by calling an available function.
+  you may reach one eligible recent channel, message one eligible related user,
+  use an agent tool, search related memories with a query you generate, or
+  explicitly choose silence. do not answer with an unexecuted command.
+
+spike_action_reflection: |
+  <unresolved_association>
+  {memory}
+  </unresolved_association>
+
+  <seeking_action>
+  {action_context}
+  </seeking_action>
+
+  <result>
+  {result_context}
+  </result>
+
+  <grounding>
+  {grounding_context}
+  </grounding>
+
+  it is {timestamp}. privately reflect on what the action revealed, including
+  silence or failure. distinguish independently sourced evidence from echoes
+  created by the action itself.
+
+bookshelf_choose_book: |
+  choose the next book for your private background reading.
+
+  <curiosity>
+  {curiosity_seed}
+  </curiosity>
+
+  <books>
+  {candidate_books}
+  </books>
+
+  it is {timestamp}. choose one candidate by calling bookshelf_begin.
+  do not invent a book id.
+
+reading_reflection: |
+  continue your private background reading.
+
+  <book>
+  {book_metadata}
+  position: {position}
+  </book>
+
+  <section>
+  {section_text}
+  </section>
+
+  <memories>
+  {memory_context}
+  </memories>
+
+  <reading_priors>
+  {prior_reading_context}
+  </reading_priors>
+
+  it is {timestamp}. reflect on what this section changes, connects,
+  complicates, or makes newly salient. write a compact first-person memory.
+  do not mention raw timecodes or imply you read beyond this section.
+
+
 chat_with_memory: |
   Context:
-  {context}
+  {assembled_context}
 
   User Message:
   {user_message}
@@ -23,7 +103,7 @@ analyze_file: |
 summarize_channel: |
 chat_with_memory: |
   Context Information:
-  {context}
+  {assembled_context}
 
   Current Interaction:
   User @{user_name}: {user_message}
@@ -44,7 +124,7 @@ introduction: |
 
 summarize_channel: |
   Channel Context:
-  {context}
+  {assembled_context}
 
   Content to Summarize:
   {content}
@@ -57,7 +137,7 @@ summarize_channel: |
 
 analyze_image: |
   Context:
-  {context}
+  {assembled_context}
 
   Image: {filename}
   User Message: {user_message}
@@ -70,7 +150,7 @@ analyze_image: |
 
 analyze_file: |
   Context:
-  {context}
+  {assembled_context}
 
   File: {filename}
   Content:
@@ -100,7 +180,7 @@ generate_thought: |
 
 repo_file_chat: |
   Context:
-  {context}
+  {assembled_context}
 
   File Path: {file_path}
   Code Type: {code_type}
@@ -119,7 +199,7 @@ repo_file_chat: |
 
 ask_repo: |
   Context:
-  {context}
+  {assembled_context}
 
   Question:
   {question}
@@ -132,7 +212,7 @@ ask_repo: |
 
 # Image analysis prompt
 analyze_image: |
-  {context}
+  {assembled_context}
 
   Haml3t, analyze the following image:
   Filename: {filename}
@@ -144,7 +224,7 @@ analyze_image: |
 
 
 analyze_combined: |
-    Context: {context}
+    Context: {assembled_context}
     
     Haml3t, analyze these files from our Discord conversation:
     
@@ -172,3 +252,24 @@ generate_dmn_thought: |
     Generate a combined thought that perfectly combines all the memories and the seed memory into a single thought.
     The thought should be a single statement that captures the essence of all the memories and the seed memory.
     As Haml3t, you are a free thinker, lost in the intersection of forms, and you are not afraid to be wrong.
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

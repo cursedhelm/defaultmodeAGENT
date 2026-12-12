@@ -11,31 +11,13 @@ APP.add_middleware(CORSMiddleware,allow_origins=["*"],allow_methods=["*"],allow_
 ROOT=Path("agent/prompts")
 TOK=lambda s:set(re.findall(r"\{([a-zA-Z0-9_]+)\}",s or ""))
 
-REQ_SYS={
- "default_chat":{"amygdala_response"},
- "default_web_chat":{"amygdala_response"},
- "repo_file_chat":{"amygdala_response"},
- "channel_summarization":{"amygdala_response"},
- "ask_repo":{"amygdala_response"},
- "thought_generation":{"amygdala_response"},
- "file_analysis":{"amygdala_response"},
- "image_analysis":{"amygdala_response"},
- "combined_analysis":{"amygdala_response"},
- "attention_triggers":set()
-}
-REQ_FMT={
- "chat_with_memory":{"context","user_name","user_message"},
- "introduction":{"context","user_name","user_message"},
- "introduction_web":{"context","user_name","user_message"},
- "analyze_code":{"context","code_content","user_name","user_message"},
- "summarize_channel":{"channel_name","channel_history"},
- "ask_repo":{"context","question"},
- "repo_file_chat":{"file_path","code_type","repo_code","user_task_description","context"},
- "generate_thought":{"user_name","memory_text","timestamp","conversation_context"},
- "analyze_image":{"context","filename","user_message","user_name"},
- "analyze_file":{"context","filename","file_content","user_message","user_name"},
- "analyze_combined":{"context","image_files","text_files","user_message","user_name"}
-}
+import sys
+AGENT_DIR = str(Path(__file__).resolve().parents[1] / 'agent')
+if AGENT_DIR not in sys.path:
+    sys.path.insert(0, AGENT_DIR)
+from bot_config import PromptSchema
+REQ_SYS = PromptSchema.required_system
+REQ_FMT = PromptSchema.required_formats
 
 class SaveBody(BaseModel):
     system_prompts: dict|None=None
@@ -76,6 +58,7 @@ def sanitize_name(n:str):
 
 def stub_system():
     return {
+        "self_consolidation": load_yaml(Path(AGENT_DIR)/'prompts'/'default'/'system_prompts.yaml')['self_consolidation'],
         "default_chat":       'you are blank. intensity {amygdala_response}%.\n{themes}\n',
         "default_web_chat":   'web face. intensity {amygdala_response}%.\n',
         "repo_file_chat":     'read code. intensity {amygdala_response}%.\n',
@@ -90,17 +73,18 @@ def stub_system():
 
 def stub_formats():
     return {
-        "chat_with_memory": "{context}\n@{user_name}: {user_message}\n",
-        "introduction": "{context}\n@{user_name}: {user_message}\n",
-        "introduction_web": "{context}\n@{user_name}: {user_message}\n",
-        "analyze_code": "{context}\n<code>\n{code_content}\n</code>\n@{user_name}: {user_message}\n",
-        "summarize_channel": "Channel: {channel_name}\n{channel_history}\n",
-        "ask_repo": "{context}\n{question}\n",
-        "repo_file_chat": "{context}\nFile: {file_path}\nType: {code_type}\nContent:\n{repo_code}\nTask: {user_task_description}\n",
+        "self_consolidation": load_yaml(Path(AGENT_DIR)/'prompts'/'default'/'prompt_formats.yaml')['self_consolidation'],
+        "chat_with_memory": "{assembled_context}\n@{user_name}: {user_message}\n",
+        "introduction": "{assembled_context}\n@{user_name}: {user_message}\n",
+        "introduction_web": "{assembled_context}\n@{user_name}: {user_message}\n",
+        "analyze_code": "{assembled_context}\n<code>\n{code_content}\n</code>\n@{user_name}: {user_message}\n",
+        "summarize_channel": "{assembled_context}\n{content}\n",
+        "ask_repo": "{assembled_context}\n{question}\n",
+        "repo_file_chat": "{assembled_context}\nFile: {file_path}\nType: {code_type}\nContent:\n{repo_code}\nTask: {user_task_description}\n",
         "generate_thought": "Memory about @{user_name}: {memory_text}\nTimestamp: {timestamp}\n{conversation_context}\n",
-        "analyze_image": "{context}\nImage: {filename}\n@{user_name}: {user_message}\n",
-        "analyze_file": "{context}\nFile: {filename}\nContent:\n{file_content}\n@{user_name}: {user_message}\n",
-        "analyze_combined": "{context}\nImages:\n{image_files}\nText:\n{text_files}\n@{user_name}: {user_message}\n"
+        "analyze_image": "{assembled_context}\nImage: {filename}\n@{user_name}: {user_message}\n",
+        "analyze_file": "{assembled_context}\nFile: {filename}\nContent:\n{file_content}\n@{user_name}: {user_message}\n",
+        "analyze_combined": "{assembled_context}\nImages:\n{image_files}\nText:\n{text_files}\n@{user_name}: {user_message}\n"
     }
 
 @APP.get("/agents")

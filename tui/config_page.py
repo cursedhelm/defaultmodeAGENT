@@ -8,13 +8,17 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.widgets import Label, Select, Button, Input, Switch, TabbedContent, TabPane
 
-from tui.shared import PATHS, discover_bots
+from rich.text import Text
 
-#import sys
-#sys.path.insert(0, str(PATHS.root / "agent"))
-from agent.bot_config import (
+from tui.shared import PATHS, discover_bots
+from config_edits import AgentOverrides
+
+# Same module object as every other surface (tui.shared puts agent/ on the path).
+from bot_config import (
     ConversationConfig, PersonaConfig, DMNConfig,
-    AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig,
+    AttentionConfig, SpikeConfig, FileConfig, SearchConfig, SystemConfig, TUIConfig,
+    TodoConfig, BookshelfConfig, ReadingConfig, LogConfig, DiscordConfig, APIConfig, SelfConsolidationConfig, VizConfig,
+    SleepConfig,
 )
 
 # (tab_id, display_label, config_class, fields_to_skip)
@@ -22,11 +26,21 @@ SECTIONS: list[tuple[str, str, type, set]] = [
     ("conversation", "Conversation", ConversationConfig, set()),
     ("persona",      "Persona",      PersonaConfig,      set()),
     ("dmn",          "DMN",          DMNConfig,          {"modes", "dmn_api_type", "dmn_model"}),
+    ("self_consolidation", "Relational self", SelfConsolidationConfig, set()),
     ("attention",    "Attention",    AttentionConfig,    {"stop_words"}),
     ("spike",        "Spike",        SpikeConfig,        set()),
     ("files",        "Files",        FileConfig,         {"allowed_extensions", "allowed_image_extensions"}),
     ("search",       "Search",       SearchConfig,       set()),
     ("system",       "System",       SystemConfig,       set()),
+    ("tui",          "TUI rooms",    TUIConfig,          set()),
+    ("viz", "Visualization", VizConfig, set()),
+    ("todo", "Todos", TodoConfig, set()),
+    ("bookshelf", "Bookshelf", BookshelfConfig, set()),
+    ("reading", "Reader", ReadingConfig, set()),
+    ("logging", "Logging", LogConfig, set()),
+    ("discord", "Discord", DiscordConfig, set()),
+    ("api", "Repository", APIConfig, {"discord_token", "github_token", "notion_api_key"}),
+    ("sleep", "Sleep", SleepConfig, set()),
 ]
 
 _SIMPLE = (int, float, str, bool)
@@ -59,23 +73,19 @@ def _simple_fields(config_class: type) -> list[tuple[str, type, Any, str]]:
 # ---------------------------------------------------------------------------
 
 def load_overrides(bot_name: str) -> dict:
-    p = PATHS.cache_dir / bot_name / "config_overrides.json"
-    if not p.exists():
-        return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+        return AgentOverrides(bot_name, PATHS.cache_dir).read()
+    except (OSError, ValueError):
         return {}
 
 
-def save_overrides(bot_name: str, overrides: dict) -> bool:
-    p = PATHS.cache_dir / bot_name / "config_overrides.json"
+def save_overrides(bot_name: str, overrides: dict) -> str | None:
+    """Validated write through the shared overrides store; returns an error message or None."""
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
-        return True
-    except Exception:
-        return False
+        AgentOverrides(bot_name, PATHS.cache_dir).replace(overrides)
+        return None
+    except Exception as exc:
+        return str(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -192,10 +202,14 @@ class ConfigPage(Vertical):
 
     def _collect_overrides(self) -> dict:
         """Walk all field widgets, return only values that differ from defaults."""
-        result: dict[str, dict] = {}
+        # Preserve profiles managed by Launch and other sections outside this editor.
+        editable = {tab_id for tab_id, _, _, _ in SECTIONS}
+        current = load_overrides(self._bot) if self._bot else self._overrides
+        result = {key: value for key, value in current.items() if key not in editable}
         for tab_id, _, config_class, skip in SECTIONS:
             section_defaults = config_class().model_dump()
-            section: dict = {}
+            editable_fields = {name for name, *_ in _simple_fields(config_class)} - skip
+            section = {key: value for key, value in current.get(tab_id, {}).items() if key not in editable_fields}
             for name, ftype, default, _ in _simple_fields(config_class):
                 if name in skip:
                     continue
@@ -205,7 +219,9 @@ class ConfigPage(Vertical):
                         val: Any = self.query_one(f"#{widget_id}", Switch).value
                     else:
                         raw = self.query_one(f"#{widget_id}", Input).value.strip()
-                        if ftype is int:
+                        if not raw and type(None) in get_args(config_class.model_fields[name].annotation):
+                            val = None
+                        elif ftype is int:
                             val = int(raw)
                         elif ftype is float:
                             val = float(raw)
@@ -239,7 +255,8 @@ class ConfigPage(Vertical):
             self.query_one("#cfg-status", Label).update("[bold red]select a bot first[/bold red]")
             return
         overrides = self._collect_overrides()
-        if save_overrides(self._bot, overrides):
+        error = save_overrides(self._bot, overrides)
+        if error is None:
             self._overrides = overrides
             count = sum(len(v) for v in overrides.values())
             msg = (
@@ -249,13 +266,13 @@ class ConfigPage(Vertical):
             self.query_one("#cfg-status", Label).update(msg)
             self._populate_all_sections()  # refresh override highlighting
         else:
-            self.query_one("#cfg-status", Label).update("[bold red]save failed[/bold red]")
+            self.query_one("#cfg-status", Label).update(Text(f"save failed: {error}"))
 
     @on(Button.Pressed, "#cfg-clear-btn")
     def on_clear(self):
         if not self._bot:
             return
-        if save_overrides(self._bot, {}):
+        if save_overrides(self._bot, {}) is None:
             self._overrides = {}
             self._populate_all_sections()
             self.query_one("#cfg-status", Label).update("[dim]overrides cleared[/dim]")

@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1890" viewBox="0 0 1500 1890" role="img" aria-labelledby="title desc">
+<title id="title">defaultMODE interaction I/O map</title>
+<desc id="desc">Implemented inputs, host policies, explicit hooks, command and tool effects, external services, state, and missing contracts. Detailed source evidence is in interaction_io_map.md.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="none" stroke="#687c96" stroke-width="1.5"/></marker></defs>
+<rect width="1500" height="1890" fill="#f5f7fb"/>
+<text x="48" y="57" font-family="Segoe UI,Arial,sans-serif" font-size="39" font-weight="700" fill="#18243a">defaultMODE / Interaction I/O</text>
+<text x="48" y="91" font-family="Segoe UI,Arial,sans-serif" font-size="20" font-weight="400" fill="#52637b">Shared contracts 2026-10-18  |  Implemented boundaries; optional capabilities stay explicit</text>
+<rect x="48" y="114" width="15" height="15" rx="3" fill="#fff1d8" stroke="#b27018"/>
+<text x="72" y="128" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" fill="#52637b">Host-specific</text>
+<rect x="298" y="114" width="15" height="15" rx="3" fill="#e4f2ff" stroke="#246eae"/>
+<text x="322" y="128" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" fill="#52637b">Explicit hook</text>
+<rect x="548" y="114" width="15" height="15" rx="3" fill="#e8f5ee" stroke="#317b56"/>
+<text x="572" y="128" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" fill="#52637b">Domain / service</text>
+<rect x="798" y="114" width="15" height="15" rx="3" fill="#fce8eb" stroke="#a9364d"/>
+<text x="822" y="128" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" fill="#52637b">Optional / unavailable</text>
+<text x="48" y="169" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">01 / INPUT SURFACES</text>
+<a href="../agent/discord_bot.py"><rect x="48" y="190" width="327" height="142" rx="14" fill="#fff1d8" stroke="#b27018" stroke-width="2"/>
+<text x="68" y="225" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Discord</text>
+<text x="68" y="257" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Messages / DMs / mentions</text>
+<text x="68" y="284" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Files and referenced messages</text>
+<text x="68" y="311" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">History includes reactions</text>
+</a>
+<a href="../tui/chat_environment.py"><rect x="407" y="190" width="327" height="142" rx="14" fill="#fff1d8" stroke="#b27018" stroke-width="2"/>
+<text x="427" y="225" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Local TUI rooms</text>
+<text x="427" y="257" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Human and agent utterances</text>
+<text x="427" y="284" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Mentions / replies / attachments</text>
+<text x="427" y="311" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Room membership and commands</text>
+</a>
+<a href="../agent/defaultmode.py"><rect x="766" y="190" width="327" height="142" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="786" y="225" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Background stimuli</text>
+<text x="786" y="257" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">DMN and READER ticks</text>
+<text x="786" y="284" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Pruned orphan associations</text>
+<text x="786" y="311" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Saved pending events</text>
+</a>
+<a href="interaction_io_map.md#5-operator-service-and-persistent-state-io"><rect x="1125" y="190" width="327" height="142" rx="14" fill="#fff1d8" stroke="#b27018" stroke-width="2"/>
+<text x="1145" y="225" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Operator surfaces</text>
+<text x="1145" y="257" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">TUI pages and launch CLIs</text>
+<text x="1145" y="284" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Two browser admin apps</text>
+<text x="1145" y="311" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Local Viz snapshot requests</text>
+</a>
+<polyline points="211,332 211,392" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="570,332 570,392" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="930,332 930,392" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="1288,332 1288,392" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<a href="interaction_contracts.md"><rect x="48" y="392" width="686" height="132" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="68" y="427" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Routing and turn ownership</text>
+<text x="68" y="459" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Shared addressing, authority and command catalog</text>
+<text x="68" y="486" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">TurnCoordinator: admission / dedup / deadlines / ownership</text>
+</a>
+<a href="interaction_io_map.md#5-operator-service-and-persistent-state-io"><rect x="766" y="392" width="686" height="132" rx="14" fill="#fff1d8" stroke="#b27018" stroke-width="2"/>
+<text x="786" y="427" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Autonomous and operator control</text>
+<text x="786" y="459" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">DMN -&gt; orphan -&gt; SPIKE; READER -&gt; book progress</text>
+<text x="786" y="486" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Startup / shutdown / config / prompts / memory / observation</text>
+</a>
+<text x="48" y="573" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">02 / SHARED FOREGROUND BOUNDARY</text>
+<a href="../agent/adapters/base.py"><rect x="48" y="597" width="446" height="176" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="68" y="632" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">PlatformAdapter</text>
+<text x="68" y="664" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Normalized history / reactions / labels</text>
+<text x="68" y="691" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Sanitize / context / response format</text>
+<text x="68" y="718" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Typed kind / visibility / artifact output</text>
+<text x="68" y="745" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Remote receipts and capability checks</text>
+</a>
+<a href="../agent/agent_core.py"><rect x="527" y="597" width="446" height="176" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="547" y="632" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">agent_core</text>
+<text x="547" y="664" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">NormalizedMessage + attachments</text>
+<text x="547" y="691" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Recall / context / URLs / file analysis</text>
+<text x="547" y="718" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Inference -&gt; delivery -&gt; memory</text>
+<text x="547" y="745" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Follow-up reflection task</text>
+</a>
+<a href="../agent/runtime.py"><rect x="1006" y="597" width="446" height="176" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="1026" y="632" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">AgentRuntime</text>
+<text x="1026" y="664" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Agent identity and state</text>
+<text x="1026" y="691" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Resolve users / call inference</text>
+<text x="1026" y="718" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Sampling updates and logger</text>
+<text x="1026" y="745" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Foreground tool factory</text>
+</a>
+<polyline points="391,524 391,557 750,557 750,597" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="1109,524 1229,524 1229,597" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="527,680 494,680" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="973,680 1006,680" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="48" y="829" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">03 / ACTION PATHS AND FEEDBACK</text>
+<a href="interaction_contracts.md"><rect x="48" y="852" width="327" height="186" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="68" y="887" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Communication</text>
+<text x="68" y="919" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Utterance / status / error</text>
+<text x="68" y="946" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Discord: chunked channel text</text>
+<text x="68" y="973" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">TUI: utterance re-enters routing</text>
+<text x="68" y="1000" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Private / artifact output is typed</text>
+</a>
+<a href="../agent/agent_commands.py"><rect x="407" y="852" width="327" height="186" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="427" y="887" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Shared commands</text>
+<text x="427" y="919" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Prefix / slash / TUI / LLM !text</text>
+<text x="427" y="946" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">State / memory / summary / repo</text>
+<text x="427" y="973" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">TODO / logs / background control</text>
+<text x="427" y="1000" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">One policy and execution path</text>
+</a>
+<a href="../agent/tools/bundle.py"><rect x="766" y="852" width="327" height="186" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="786" y="887" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Structured tools</text>
+<text x="786" y="919" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Model -&gt; bound function -&gt; result</text>
+<text x="786" y="946" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">6 TODO tools; 3-4 bookshelf tools</text>
+<text x="786" y="973" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">READER candidate-only selection</text>
+<text x="786" y="1000" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">SPIKE actions + domain tools</text>
+</a>
+<a href="../agent/adapters/discord_surfaces.py"><rect x="1125" y="852" width="327" height="186" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="1145" y="887" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">SurfaceGateway</text>
+<text x="1145" y="919" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Eligible channel or human DM</text>
+<text x="1145" y="946" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Cooldown / bounded actions</text>
+<text x="1145" y="973" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">DiscordSurfaces / LocalSurfaces</text>
+<text x="1145" y="1000" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Shared SPIKE has no Discord I/O</text>
+</a>
+<polyline points="270,773 211,852" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="750,773 750,804 570,804 570,852" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="1229,773 1229,804 930,804 930,852" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="1420,524 1475,524 1475,822 1288,822 1288,852" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="48" y="1093" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">04 / SERVICE AND STATE I/O</text>
+<a href="../agent/api_client.py"><rect x="48" y="1116" width="446" height="181" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="68" y="1151" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Model and embedding providers</text>
+<text x="68" y="1183" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">8 provider names; actual model support varies</text>
+<text x="68" y="1210" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Completed text / reasoning / calls / vectors</text>
+<text x="68" y="1237" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Request-bound tools, retries and logging</text>
+<text x="68" y="1264" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Model discovery + server/tokenizer probes</text>
+</a>
+<a href="../agent/tools/webSCRAPE.py"><rect x="527" y="1116" width="446" height="181" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="547" y="1151" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Web, media and repository</text>
+<text x="547" y="1183" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">HTTP / optional Playwright / subtitles</text>
+<text x="547" y="1210" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Document decode / images / ffmpeg</text>
+<text x="547" y="1237" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">GitHub read / index / query</text>
+<text x="547" y="1264" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Fixed application subprocesses</text>
+</a>
+<a href="interaction_io_map.md#5-operator-service-and-persistent-state-io"><rect x="1006" y="1116" width="446" height="181" rx="14" fill="#e8f5ee" stroke="#317b56" stroke-width="2"/>
+<text x="1026" y="1151" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Durable stores and observation</text>
+<text x="1026" y="1183" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Memories; rooms and attachments; TODOs</text>
+<text x="1026" y="1210" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Bookshelf/progress; SPIKE action outbox</text>
+<text x="1026" y="1237" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Logs; prompts; overrides; derived caches</text>
+<text x="1026" y="1264" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Local Viz socket + browser admin APIs</text>
+</a>
+<polyline points="570,1038 570,1070 1229,1070 1229,1116" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="930,1038 930,1070 1229,1070 1229,1116" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="750,773 750,1052 450,1052 450,1116" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="750,1052 750,1116" fill="none" stroke="#687c96" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="48" y="1350" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">05 / SHARED GUARANTEES AND EXPLICIT INTEGRATION</text>
+<a href="interaction_contracts.md"><rect x="48" y="1373" width="686" height="181" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="68" y="1408" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Delivery and lifecycle</text>
+<text x="68" y="1440" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Typed output and durable keyed receipts; no blind resend</text>
+<text x="68" y="1467" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Interrupted sends are uncertain, not exactly-once promises</text>
+<text x="68" y="1494" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Shared command authority; bot actions cannot inherit admin</text>
+<text x="68" y="1521" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Owned tasks, admission limits, deadlines and shutdown</text>
+</a>
+<a href="../agent/bridge.py"><rect x="766" y="1373" width="686" height="181" rx="14" fill="#e4f2ff" stroke="#246eae" stroke-width="2"/>
+<text x="786" y="1408" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Identity and bridge boundary</text>
+<text x="786" y="1440" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Explicit principal aliases; no automatic memory merging</text>
+<text x="786" y="1467" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Opt-in routes and attached in-process endpoints</text>
+<text x="786" y="1494" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Durable origin tracking, source attribution and dedup</text>
+<text x="786" y="1521" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">No default forwarding or automatic process connection</text>
+</a>
+<text x="48" y="1607" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="700" fill="#52637b">06 / POTENTIALS WITH NO ACTIVE SHARED IMPLEMENTATION FOUND</text>
+<a href="interaction_contracts.md"><rect x="48" y="1630" width="1404" height="154" rx="14" fill="#fce8eb" stroke="#a9364d" stroke-width="2"/>
+<text x="68" y="1665" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" fill="#18243a">Extension space — not current capabilities</text>
+<text x="68" y="1697" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Reactive edit/delete/reaction handlers, components, general webhooks and cross-process bridge connections</text>
+<text x="68" y="1724" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Live voice / speech, token streaming, generated-media inference, read receipts and automatic uncertain replay</text>
+<text x="68" y="1751" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#18243a">Historical reactions, audio-file analysis, web editors and processor ticks already exist; they are different paths.</text>
+</a>
+<text x="48" y="1827" font-family="Segoe UI,Arial,sans-serif" font-size="22" font-weight="700" fill="#18243a">Read interaction_contracts.md for the current contract and audit closure matrix.</text>
+<text x="48" y="1861" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" fill="#52637b">Arrows show principal flow families; the detailed matrix includes direct host bypasses and service feedback.</text>
+</svg>

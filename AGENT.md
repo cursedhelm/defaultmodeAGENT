@@ -1,0 +1,7 @@
+- avoid writing tests
+- write reports or ongoing observation docs in docs/docslop
+- keep all file construction grounded in agent/bot_config.py
+- all function calls should be informed by config base pydantic models
+- honour existing hooks, if new ones need writing check they aren't already defined first
+- do not write new microservices
+- check existing docs prior to writing new feautures

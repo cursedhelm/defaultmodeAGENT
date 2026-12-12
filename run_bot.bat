@@ -44,7 +44,7 @@ if "!choice!"=="1" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api ollama --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api ollama --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!
@@ -68,7 +68,7 @@ if "!choice!"=="2" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api openai --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api openai --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!
@@ -86,7 +86,7 @@ if "!choice!"=="3" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api anthropic --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api anthropic --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!
@@ -104,7 +104,7 @@ if "!choice!"=="4" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api vllm --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api vllm --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!
@@ -122,7 +122,7 @@ if "!choice!"=="5" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api openrouter --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api openrouter --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!
@@ -140,7 +140,7 @@ if "!choice!"=="6" (
     set /p dmn_api="Enter DMN API type (ollama/openai/anthropic/vllm/openrouter/gemini or Enter for main API): "
     set /p dmn_model="Enter DMN model name (or press Enter for main model): "
     
-    set cmd=python agent/discord_bot.py --api gemini --bot-name !bot_name!
+    set cmd=python agent/discord/discord_bot.py --api gemini --bot-name !bot_name!
     if not "!model!"=="" set cmd=!cmd! --model !model!
     if not "!dmn_api!"=="" set cmd=!cmd! --dmn-api !dmn_api!
     if not "!dmn_model!"=="" set cmd=!cmd! --dmn-model !dmn_model!

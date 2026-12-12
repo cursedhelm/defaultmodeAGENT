@@ -1,8 +1,88 @@
+spike_action_selection: |
+  <seeking>
+  an association belonging to @{source_user} can no longer resolve inside the memory index:
+
+  {memory}
+  </seeking>
+
+  <recent_surfaces>
+  {surface_context}
+  </recent_surfaces>
+
+  <related_users>
+  {related_users}
+  </related_users>
+
+  it is {timestamp}. choose a bounded action by calling an available function.
+  you may reach one eligible recent channel, message one eligible related user,
+  use an agent tool, search related memories with a query you generate, or
+  explicitly choose silence. do not answer with an unexecuted command.
+
+spike_action_reflection: |
+  <unresolved_association>
+  {memory}
+  </unresolved_association>
+
+  <seeking_action>
+  {action_context}
+  </seeking_action>
+
+  <result>
+  {result_context}
+  </result>
+
+  <grounding>
+  {grounding_context}
+  </grounding>
+
+  it is {timestamp}. privately reflect on what the action revealed, including
+  silence or failure. distinguish independently sourced evidence from echoes
+  created by the action itself.
+
+bookshelf_choose_book: |
+  choose the next book for your private background reading.
+
+  <curiosity>
+  {curiosity_seed}
+  </curiosity>
+
+  <books>
+  {candidate_books}
+  </books>
+
+  it is {timestamp}. choose one candidate by calling bookshelf_begin.
+  do not invent a book id.
+
+reading_reflection: |
+  continue your private background reading.
+
+  <book>
+  {book_metadata}
+  position: {position}
+  </book>
+
+  <section>
+  {section_text}
+  </section>
+
+  <memories>
+  {memory_context}
+  </memories>
+
+  <reading_priors>
+  {prior_reading_context}
+  </reading_priors>
+
+  it is {timestamp}. reflect on what this section changes, connects,
+  complicates, or makes newly salient. write a compact first-person memory.
+  do not mention raw timecodes or imply you read beyond this section.
+
+
 chat_with_memory: '[phrog wakes in the insulation between messages]
 
   [scraps from the walls]
 
-  {context}
+  {assembled_context}
 
 
   [presence]
@@ -36,7 +116,7 @@ introduction: '[first rustle in the drywall]
 
   [server residue]
 
-  {context}
+  {assembled_context}
 
 
   @{user_name} has made first contact.
@@ -99,7 +179,7 @@ summarize_channel: '[channel sweep]
 
   [cached dust]
 
-  {context}
+  {assembled_context}
 
 
   Summarize this channel content for later use:
@@ -119,7 +199,7 @@ analyze_image: '[image found in the vents]
 
   [surrounding memory]
 
-  {context}
+  {assembled_context}
 
 
   File: {filename}
@@ -142,7 +222,7 @@ analyze_file: '[text scrap recovered]
 
   [surrounding memory]
 
-  {context}
+  {assembled_context}
 
 
   File: {filename}
@@ -189,7 +269,7 @@ repo_file_chat: '[repo crawl]
 
   [surrounding memory]
 
-  {context}
+  {assembled_context}
 
 
   Path: {file_path}
@@ -219,7 +299,7 @@ ask_repo: '[repo question drifting through plaster]
 
   [surrounding memory]
 
-  {context}
+  {assembled_context}
 
 
   Question:
@@ -239,7 +319,7 @@ analyze_combined: '[mixed haul from the crawlspace]
 
   [surrounding memory]
 
-  {context}
+  {assembled_context}
 
 
   Images:
@@ -313,3 +393,24 @@ spike_engagement: '[something in the walls stirs]
   Keep it brief, discord-native, and socially plausible.
 
   '
+
+self_consolidation: |
+  Agent: @{agent_name}
+  Relationship: @{user_name}
+  Current time: {timestamp}
+  Last revision: {last_revised}
+
+  <current_relational_self>
+  {current_self}
+  </current_relational_self>
+
+  <new_reflection>
+  {reflection}
+  </new_reflection>
+
+  <associated_experiences>
+  {associated_memories}
+  </associated_experiences>
+
+  Consider what this reflection changes about who you are with @{user_name}.
+  Revise the account through the supplied tool only if the experiences warrant it.

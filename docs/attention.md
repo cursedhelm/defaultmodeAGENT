@@ -1,6 +1,10 @@
 
 # Attention Triggers Feature
 
+Emergent themes now follow surviving memory-index associations, with agent-scoped
+revision caches and local extraction. See [Themes](themes.md) for the current
+ranking, freshness, trend metadata, and computation limits.
+
 The attention trigger system allows agents to respond to topic-based keywords without requiring @mentions. This creates more natural conversational flow where agents can "pay attention" to relevant discussions.
 
 ## Configuration
@@ -16,7 +20,7 @@ attention_triggers:
 
 ## How It Works
 
-**Fuzzy Matching**: Uses fuzzy string matching (threshold: 80%) to catch:
+**Fuzzy Matching**: Uses fuzzy string matching (configured threshold, default 60) to catch:
 - Exact matches: "emergent patterns" → "I see emergent patterns here"
 - Typos: "emergnt patterns" → matches "emergent patterns" 
 - Variations: "complex spiral" → matches "complexity spiral"
@@ -40,6 +44,6 @@ attention_triggers:
 - **Technical Agent**: "debugging", "optimization", "architecture"
 - **Creative Agent**: "storytelling", "narrative flow", "creative process"
 
-**Fallback**: Agents without `attention_triggers` only respond to @mentions and DMs.
-
-```
+**Emergent triggers**: Surviving corpus themes can also attract attention when no
+explicit `attention_triggers` are supplied. Mentions and DMs retain their normal
+response paths when attention is disabled or no topic matches.

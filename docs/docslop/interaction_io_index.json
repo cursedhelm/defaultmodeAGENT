@@ -1,0 +1,2431 @@
+{
+  "reviewed": "2026-10-18",
+  "method": "Static AST declarations; no runtime reachability or service-availability guarantee.",
+  "counts": {
+    "Discord gateway event": 2,
+    "HTTP route": 19,
+    "TUI event binding": 75,
+    "command registration": 34,
+    "contract field": 99,
+    "contract method": 60,
+    "shared command": 22,
+    "tool declaration": 16
+  },
+  "entries": [
+    {
+      "kind": "Discord gateway event",
+      "name": "on_ready",
+      "source": "agent/discord_bot.py",
+      "line": 355
+    },
+    {
+      "kind": "Discord gateway event",
+      "name": "on_message",
+      "source": "agent/discord_bot.py",
+      "line": 414
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/bots",
+      "source": "gui/memory_editor.py",
+      "line": 93,
+      "owner": "app",
+      "method": "get",
+      "implementation": "list_bots"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/load/{bot_name}",
+      "source": "gui/memory_editor.py",
+      "line": 100,
+      "owner": "app",
+      "method": "post",
+      "implementation": "load_cache"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/save",
+      "source": "gui/memory_editor.py",
+      "line": 157,
+      "owner": "app",
+      "method": "post",
+      "implementation": "save_cache"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/memory/{memory_id}",
+      "source": "gui/memory_editor.py",
+      "line": 248,
+      "owner": "app",
+      "method": "put",
+      "implementation": "update_memory"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/memory/{memory_id}",
+      "source": "gui/memory_editor.py",
+      "line": 275,
+      "owner": "app",
+      "method": "delete",
+      "implementation": "delete_memory"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/search/",
+      "source": "gui/memory_editor.py",
+      "line": 333,
+      "owner": "app",
+      "method": "get",
+      "implementation": "search_memories"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/visualize/",
+      "source": "gui/memory_editor.py",
+      "line": 349,
+      "owner": "app",
+      "method": "get",
+      "implementation": "visualize_network"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/stats",
+      "source": "gui/memory_editor.py",
+      "line": 366,
+      "owner": "app",
+      "method": "get",
+      "implementation": "get_stats"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/",
+      "source": "gui/memory_editor.py",
+      "line": 379,
+      "owner": "app",
+      "method": "get",
+      "implementation": "root"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/list/",
+      "source": "gui/memory_editor.py",
+      "line": 1284,
+      "owner": "app",
+      "method": "get",
+      "implementation": "list_memories"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/user_ids",
+      "source": "gui/memory_editor.py",
+      "line": 1337,
+      "owner": "app",
+      "method": "get",
+      "implementation": "get_user_ids"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/user/{user_id}",
+      "source": "gui/memory_editor.py",
+      "line": 1342,
+      "owner": "app",
+      "method": "delete",
+      "implementation": "remove_user"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/find-replace",
+      "source": "gui/memory_editor.py",
+      "line": 1462,
+      "owner": "app",
+      "method": "post",
+      "implementation": "find_replace_memories"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/agents",
+      "source": "gui/prompt_editor.py",
+      "line": 89,
+      "owner": "APP",
+      "method": "get",
+      "implementation": "list_agents"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/agents/new",
+      "source": "gui/prompt_editor.py",
+      "line": 92,
+      "owner": "APP",
+      "method": "post",
+      "implementation": "create_agent"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/agents/{name}",
+      "source": "gui/prompt_editor.py",
+      "line": 103,
+      "owner": "APP",
+      "method": "get",
+      "implementation": "get_agent"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/agents/{name}",
+      "source": "gui/prompt_editor.py",
+      "line": 111,
+      "owner": "APP",
+      "method": "post",
+      "implementation": "save_agent"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/validate/{name}",
+      "source": "gui/prompt_editor.py",
+      "line": 119,
+      "owner": "APP",
+      "method": "get",
+      "implementation": "validate_agent"
+    },
+    {
+      "kind": "HTTP route",
+      "name": "/",
+      "source": "gui/prompt_editor.py",
+      "line": 131,
+      "owner": "APP",
+      "method": "get",
+      "implementation": "ui"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_resolve_pressed",
+      "source": "tui/chat_page.py",
+      "line": 243,
+      "binding": "on(Button.Pressed, '#chat-resolve-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_bot_selected",
+      "source": "tui/chat_page.py",
+      "line": 297,
+      "binding": "on(ListView.Selected, '#chat-bot-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_api_selected",
+      "source": "tui/chat_page.py",
+      "line": 313,
+      "binding": "on(ListView.Selected, '#chat-api-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_model_selected",
+      "source": "tui/chat_page.py",
+      "line": 322,
+      "binding": "on(ListView.Selected, '#chat-model-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_model_input_changed",
+      "source": "tui/chat_page.py",
+      "line": 330,
+      "binding": "on(Input.Changed, '#chat-model-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_model_input_submitted",
+      "source": "tui/chat_page.py",
+      "line": 338,
+      "binding": "on(Input.Submitted, '#chat-model-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_user_selected",
+      "source": "tui/chat_page.py",
+      "line": 345,
+      "binding": "on(ListView.Selected, '#chat-user-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_user_input_changed",
+      "source": "tui/chat_page.py",
+      "line": 362,
+      "binding": "on(Input.Changed, '#chat-user-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_user_input_submitted",
+      "source": "tui/chat_page.py",
+      "line": 370,
+      "binding": "on(Input.Submitted, '#chat-user-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_use_names_changed",
+      "source": "tui/chat_page.py",
+      "line": 402,
+      "binding": "on(Checkbox.Changed, '#chat-use-names')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_connect_pressed",
+      "source": "tui/chat_page.py",
+      "line": 409,
+      "binding": "on(Button.Pressed, '#chat-connect-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_disconnect_bot",
+      "source": "tui/chat_page.py",
+      "line": 526,
+      "binding": "on(Button.Pressed, '#chat-disconnect')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_room_selected",
+      "source": "tui/chat_page.py",
+      "line": 557,
+      "binding": "on(Select.Changed, '#chat-room')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_create_room",
+      "source": "tui/chat_page.py",
+      "line": 565,
+      "binding": "on(Button.Pressed, '#chat-room-create')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_remove_from_room",
+      "source": "tui/chat_page.py",
+      "line": 575,
+      "binding": "on(Button.Pressed, '#chat-room-remove')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_stop_room",
+      "source": "tui/chat_page.py",
+      "line": 582,
+      "binding": "on(Button.Pressed, '#chat-stop')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "_older_history",
+      "source": "tui/chat_page.py",
+      "line": 586,
+      "binding": "on(Button.Pressed, '#chat-older')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_send_pressed",
+      "source": "tui/chat_page.py",
+      "line": 630,
+      "binding": "on(Button.Pressed, '#chat-send-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_chat_input_submitted",
+      "source": "tui/chat_page.py",
+      "line": 634,
+      "binding": "on(Input.Submitted, '#chat-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_bot_changed",
+      "source": "tui/config_page.py",
+      "line": 241,
+      "binding": "on(Select.Changed, '#cfg-bot-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_reload",
+      "source": "tui/config_page.py",
+      "line": 246,
+      "binding": "on(Button.Pressed, '#cfg-reload-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_save",
+      "source": "tui/config_page.py",
+      "line": 251,
+      "binding": "on(Button.Pressed, '#cfg-save-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_clear",
+      "source": "tui/config_page.py",
+      "line": 269,
+      "binding": "on(Button.Pressed, '#cfg-clear-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_bot_selected",
+      "source": "tui/launch_page.py",
+      "line": 233,
+      "binding": "on(ListView.Selected, '#bot-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_model",
+      "source": "tui/launch_page.py",
+      "line": 276,
+      "binding": "on(Select.Changed, '#embed-model-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_provider",
+      "source": "tui/launch_page.py",
+      "line": 281,
+      "binding": "on(Select.Changed, '#embed-provider')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_save",
+      "source": "tui/launch_page.py",
+      "line": 306,
+      "binding": "on(Button.Pressed, '#embed-save')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_check",
+      "source": "tui/launch_page.py",
+      "line": 314,
+      "binding": "on(Button.Pressed, '#embed-check')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_start",
+      "source": "tui/launch_page.py",
+      "line": 339,
+      "binding": "on(Button.Pressed, '#embed-start')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_embedding_stop",
+      "source": "tui/launch_page.py",
+      "line": 368,
+      "binding": "on(Button.Pressed, '#embed-stop')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_api_selected",
+      "source": "tui/launch_page.py",
+      "line": 377,
+      "binding": "on(ListView.Selected, '#api-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_model_selected",
+      "source": "tui/launch_page.py",
+      "line": 386,
+      "binding": "on(ListView.Selected, '#model-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_model_input",
+      "source": "tui/launch_page.py",
+      "line": 394,
+      "binding": "on(Input.Changed, '#model-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_dmn_api_selected",
+      "source": "tui/launch_page.py",
+      "line": 402,
+      "binding": "on(ListView.Selected, '#dmn-api-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_dmn_model_selected",
+      "source": "tui/launch_page.py",
+      "line": 414,
+      "binding": "on(ListView.Selected, '#dmn-model-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_dmn_model_input",
+      "source": "tui/launch_page.py",
+      "line": 423,
+      "binding": "on(Input.Changed, '#dmn-model-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_reader_api_selected",
+      "source": "tui/launch_page.py",
+      "line": 429,
+      "binding": "on(ListView.Selected, '#reader-api-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_reader_model_selected",
+      "source": "tui/launch_page.py",
+      "line": 441,
+      "binding": "on(ListView.Selected, '#reader-model-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_reader_model_input",
+      "source": "tui/launch_page.py",
+      "line": 449,
+      "binding": "on(Input.Changed, '#reader-model-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_launch",
+      "source": "tui/launch_page.py",
+      "line": 474,
+      "binding": "on(Button.Pressed, '#launch-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_stop_all",
+      "source": "tui/launch_page.py",
+      "line": 727,
+      "binding": "on(Button.Pressed, '#stop-all-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_button_pressed",
+      "source": "tui/launch_page.py",
+      "line": 742,
+      "binding": "on(Button.Pressed)"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_bot_change",
+      "source": "tui/logs_page.py",
+      "line": 73,
+      "binding": "on(Select.Changed, '#log-bot-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_interval_change",
+      "source": "tui/logs_page.py",
+      "line": 79,
+      "binding": "on(Select.Changed, '#log-refresh-interval')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_refresh",
+      "source": "tui/logs_page.py",
+      "line": 92,
+      "binding": "on(Button.Pressed, '#log-refresh-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search",
+      "source": "tui/logs_page.py",
+      "line": 98,
+      "binding": "on(Input.Changed, '#log-search')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_source_change",
+      "source": "tui/logs_page.py",
+      "line": 103,
+      "binding": "on(Select.Changed, '#log-source')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_older",
+      "source": "tui/logs_page.py",
+      "line": 108,
+      "binding": "on(Button.Pressed, '#log-older-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_details",
+      "source": "tui/logs_page.py",
+      "line": 127,
+      "binding": "on(Button.Pressed, '#log-details-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_load",
+      "source": "tui/memory_page.py",
+      "line": 87,
+      "binding": "on(Button.Pressed, '#memory-load-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_save",
+      "source": "tui/memory_page.py",
+      "line": 104,
+      "binding": "on(Button.Pressed, '#memory-save-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search",
+      "source": "tui/memory_page.py",
+      "line": 111,
+      "binding": "on(Button.Pressed, '#memory-search-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search_submit",
+      "source": "tui/memory_page.py",
+      "line": 115,
+      "binding": "on(Input.Submitted, '#memory-query')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_delete_user",
+      "source": "tui/memory_page.py",
+      "line": 119,
+      "binding": "on(Button.Pressed, '#memory-delete-user-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_find_replace",
+      "source": "tui/memory_page.py",
+      "line": 132,
+      "binding": "on(Button.Pressed, '#fr-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_prev_page",
+      "source": "tui/memory_page.py",
+      "line": 202,
+      "binding": "on(Button.Pressed, '#mem-prev-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_next_page",
+      "source": "tui/memory_page.py",
+      "line": 208,
+      "binding": "on(Button.Pressed, '#mem-next-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_memory_action",
+      "source": "tui/memory_page.py",
+      "line": 214,
+      "binding": "on(Button.Pressed)"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_refresh",
+      "source": "tui/prompts_page.py",
+      "line": 73,
+      "binding": "on(Button.Pressed, '#prompt-refresh-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_prompt_select",
+      "source": "tui/prompts_page.py",
+      "line": 77,
+      "binding": "on(Select.Changed, '#prompt-bot-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_prompt_list",
+      "source": "tui/prompts_page.py",
+      "line": 82,
+      "binding": "on(ListView.Selected, '#prompt-bot-list')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_save",
+      "source": "tui/prompts_page.py",
+      "line": 88,
+      "binding": "on(Button.Pressed, '#prompt-save-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_validate",
+      "source": "tui/prompts_page.py",
+      "line": 101,
+      "binding": "on(Button.Pressed, '#prompt-validate-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_create",
+      "source": "tui/prompts_page.py",
+      "line": 119,
+      "binding": "on(Button.Pressed, '#prompt-create-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_method_change",
+      "source": "tui/viz_page.py",
+      "line": 173,
+      "binding": "on(Select.Changed, '#viz-method')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_bot_changed",
+      "source": "tui/viz_page.py",
+      "line": 180,
+      "binding": "on(Select.Changed, '#viz-bot-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_user_changed",
+      "source": "tui/viz_page.py",
+      "line": 186,
+      "binding": "on(Select.Changed, '#viz-user-select')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_context_change",
+      "source": "tui/viz_page.py",
+      "line": 194,
+      "binding": "on(Checkbox.Changed, '#viz-context')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_themes_change",
+      "source": "tui/viz_page.py",
+      "line": 200,
+      "binding": "on(Checkbox.Changed, '#viz-themes')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_extended_change",
+      "source": "tui/viz_page.py",
+      "line": 207,
+      "binding": "on(Checkbox.Changed, '#viz-extended')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_load",
+      "source": "tui/viz_page.py",
+      "line": 213,
+      "binding": "on(Button.Pressed, '#viz-load-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_refresh",
+      "source": "tui/viz_page.py",
+      "line": 221,
+      "binding": "on(Button.Pressed, '#viz-refresh-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search",
+      "source": "tui/viz_page.py",
+      "line": 227,
+      "binding": "on(Button.Pressed, '#viz-search-btn')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search",
+      "source": "tui/viz_page.py",
+      "line": 227,
+      "binding": "on(Input.Submitted, '#viz-search-input')"
+    },
+    {
+      "kind": "TUI event binding",
+      "name": "on_search_next",
+      "source": "tui/viz_page.py",
+      "line": 238,
+      "binding": "on(Button.Pressed, '#viz-search-next-btn')"
+    },
+    {
+      "kind": "command registration",
+      "name": "persona",
+      "source": "agent/discord_bot.py",
+      "line": 454,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "set_amygdala_response"
+    },
+    {
+      "kind": "command registration",
+      "name": "persona",
+      "source": "agent/discord_bot.py",
+      "line": 460,
+      "owner": "bot.tree",
+      "method": "command",
+      "implementation": "persona_slash"
+    },
+    {
+      "kind": "command registration",
+      "name": "attention",
+      "source": "agent/discord_bot.py",
+      "line": 465,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "toggle_attention"
+    },
+    {
+      "kind": "command registration",
+      "name": "attention",
+      "source": "agent/discord_bot.py",
+      "line": 475,
+      "owner": "bot.tree",
+      "method": "command",
+      "implementation": "attention_slash"
+    },
+    {
+      "kind": "command registration",
+      "name": "spike",
+      "source": "agent/discord_bot.py",
+      "line": 480,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "spike_control"
+    },
+    {
+      "kind": "command registration",
+      "name": "spike",
+      "source": "agent/discord_bot.py",
+      "line": 490,
+      "owner": "bot.tree",
+      "method": "command",
+      "implementation": "spike_slash"
+    },
+    {
+      "kind": "command registration",
+      "name": "add_memory",
+      "source": "agent/discord_bot.py",
+      "line": 495,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "add_memory"
+    },
+    {
+      "kind": "command registration",
+      "name": "clear_memories",
+      "source": "agent/discord_bot.py",
+      "line": 500,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "clear_memories"
+    },
+    {
+      "kind": "command registration",
+      "name": "summarize",
+      "source": "agent/discord_bot.py",
+      "line": 505,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "summarize"
+    },
+    {
+      "kind": "command registration",
+      "name": "index_repo",
+      "source": "agent/discord_bot.py",
+      "line": 510,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "index_repo"
+    },
+    {
+      "kind": "command registration",
+      "name": "repo_file_chat",
+      "source": "agent/discord_bot.py",
+      "line": 515,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "repo_file_chat"
+    },
+    {
+      "kind": "command registration",
+      "name": "ask_repo",
+      "source": "agent/discord_bot.py",
+      "line": 520,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "ask_repo"
+    },
+    {
+      "kind": "command registration",
+      "name": "search_memories",
+      "source": "agent/discord_bot.py",
+      "line": 525,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "search_memories"
+    },
+    {
+      "kind": "command registration",
+      "name": "dmn",
+      "source": "agent/discord_bot.py",
+      "line": 530,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "dmn_control"
+    },
+    {
+      "kind": "command registration",
+      "name": "reader",
+      "source": "agent/discord_bot.py",
+      "line": 535,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "reader_control"
+    },
+    {
+      "kind": "command registration",
+      "name": "kill",
+      "source": "agent/discord_bot.py",
+      "line": 540,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "kill_tasks"
+    },
+    {
+      "kind": "command registration",
+      "name": "resume",
+      "source": "agent/discord_bot.py",
+      "line": 545,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "resume_tasks"
+    },
+    {
+      "kind": "command registration",
+      "name": "mentions",
+      "source": "agent/discord_bot.py",
+      "line": 550,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "toggle_mentions"
+    },
+    {
+      "kind": "command registration",
+      "name": "mentions",
+      "source": "agent/discord_bot.py",
+      "line": 560,
+      "owner": "bot.tree",
+      "method": "command",
+      "implementation": "mentions_slash"
+    },
+    {
+      "kind": "command registration",
+      "name": "get_logs",
+      "source": "agent/discord_bot.py",
+      "line": 565,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "get_logs"
+    },
+    {
+      "kind": "command registration",
+      "name": "reranking",
+      "source": "agent/discord_bot.py",
+      "line": 570,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "toggle_reranking"
+    },
+    {
+      "kind": "command registration",
+      "name": "reranking",
+      "source": "agent/discord_bot.py",
+      "line": 580,
+      "owner": "bot.tree",
+      "method": "command",
+      "implementation": "reranking_slash"
+    },
+    {
+      "kind": "command registration",
+      "name": "todo",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 68,
+      "owner": "bot",
+      "method": "group",
+      "implementation": "todo_group"
+    },
+    {
+      "kind": "command registration",
+      "name": "list",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 78,
+      "owner": "todo_group",
+      "method": "command",
+      "implementation": "todo_list_prefix"
+    },
+    {
+      "kind": "command registration",
+      "name": "add",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 84,
+      "owner": "todo_group",
+      "method": "command",
+      "implementation": "todo_add_prefix"
+    },
+    {
+      "kind": "command registration",
+      "name": "goal",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 90,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "todo_goal_prefix"
+    },
+    {
+      "kind": "command registration",
+      "name": "todont",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 99,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "todo_remove_prefix"
+    },
+    {
+      "kind": "command registration",
+      "name": "clear_todos",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 105,
+      "owner": "bot",
+      "method": "command",
+      "implementation": "todo_clear_prefix"
+    },
+    {
+      "kind": "command registration",
+      "name": "list",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 129,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_list"
+    },
+    {
+      "kind": "command registration",
+      "name": "add",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 135,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_add"
+    },
+    {
+      "kind": "command registration",
+      "name": "remove",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 141,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_remove"
+    },
+    {
+      "kind": "command registration",
+      "name": "goal",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 147,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_goal"
+    },
+    {
+      "kind": "command registration",
+      "name": "clear",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 154,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_clear"
+    },
+    {
+      "kind": "command registration",
+      "name": "share",
+      "source": "agent/tools/todos/discord_commands.py",
+      "line": 165,
+      "owner": "slash",
+      "method": "command",
+      "implementation": "slash_share"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedAttachment.filename",
+      "source": "agent/adapters/base.py",
+      "line": 22,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedAttachment.content_type",
+      "source": "agent/adapters/base.py",
+      "line": 23,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedAttachment.size",
+      "source": "agent/adapters/base.py",
+      "line": 24,
+      "annotation": "int"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedAttachment._fetch",
+      "source": "agent/adapters/base.py",
+      "line": 25,
+      "annotation": "Callable"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedAttachment.source_url",
+      "source": "agent/adapters/base.py",
+      "line": 26,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.id",
+      "source": "agent/adapters/base.py",
+      "line": 35,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.content",
+      "source": "agent/adapters/base.py",
+      "line": 36,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.author_id",
+      "source": "agent/adapters/base.py",
+      "line": 37,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.author_name",
+      "source": "agent/adapters/base.py",
+      "line": 38,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.channel_id",
+      "source": "agent/adapters/base.py",
+      "line": 39,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.channel_name",
+      "source": "agent/adapters/base.py",
+      "line": 40,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.guild_name",
+      "source": "agent/adapters/base.py",
+      "line": 41,
+      "annotation": "Optional[str]"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.is_dm",
+      "source": "agent/adapters/base.py",
+      "line": 42,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.mentions_bot",
+      "source": "agent/adapters/base.py",
+      "line": 43,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.attachments",
+      "source": "agent/adapters/base.py",
+      "line": 44,
+      "annotation": "List[NormalizedAttachment]"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.reply_to",
+      "source": "agent/adapters/base.py",
+      "line": 45,
+      "annotation": "Optional[NormalizedMessage]"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.raw",
+      "source": "agent/adapters/base.py",
+      "line": 46,
+      "annotation": "Any"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.author_is_bot",
+      "source": "agent/adapters/base.py",
+      "line": 47,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.mentioned_ids",
+      "source": "agent/adapters/base.py",
+      "line": 48,
+      "annotation": "list[str]"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.platform",
+      "source": "agent/adapters/base.py",
+      "line": 49,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.turn_id",
+      "source": "agent/adapters/base.py",
+      "line": 50,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.workspace_id",
+      "source": "agent/adapters/base.py",
+      "line": 51,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.created_at",
+      "source": "agent/adapters/base.py",
+      "line": 52,
+      "annotation": "datetime | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.actor",
+      "source": "agent/adapters/base.py",
+      "line": 53,
+      "annotation": "Identity | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.targets",
+      "source": "agent/adapters/base.py",
+      "line": 54,
+      "annotation": "list[Identity]"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.root_id",
+      "source": "agent/adapters/base.py",
+      "line": 55,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.source_platform",
+      "source": "agent/adapters/base.py",
+      "line": 56,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.source_message_id",
+      "source": "agent/adapters/base.py",
+      "line": 57,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "NormalizedMessage.kind",
+      "source": "agent/adapters/base.py",
+      "line": 58,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.id",
+      "source": "agent/adapters/base.py",
+      "line": 64,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.content",
+      "source": "agent/adapters/base.py",
+      "line": 65,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.author_name",
+      "source": "agent/adapters/base.py",
+      "line": 66,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.created_at",
+      "source": "agent/adapters/base.py",
+      "line": 67,
+      "annotation": "Any"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.author_id",
+      "source": "agent/adapters/base.py",
+      "line": 68,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.reactions",
+      "source": "agent/adapters/base.py",
+      "line": 69,
+      "annotation": "tuple[Reaction, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "HistoryMessage.mentions",
+      "source": "agent/adapters/base.py",
+      "line": 70,
+      "annotation": "tuple[Identity, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.id",
+      "source": "agent/interactions.py",
+      "line": 12,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.name",
+      "source": "agent/interactions.py",
+      "line": 13,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.platform",
+      "source": "agent/interactions.py",
+      "line": 14,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.is_bot",
+      "source": "agent/interactions.py",
+      "line": 15,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.principal_key",
+      "source": "agent/interactions.py",
+      "line": 16,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.aliases",
+      "source": "agent/interactions.py",
+      "line": 17,
+      "annotation": "tuple[str, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "Identity.permissions",
+      "source": "agent/interactions.py",
+      "line": 18,
+      "annotation": "frozenset[str]"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.id",
+      "source": "agent/interactions.py",
+      "line": 27,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.name",
+      "source": "agent/interactions.py",
+      "line": 28,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.platform",
+      "source": "agent/interactions.py",
+      "line": 29,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.is_dm",
+      "source": "agent/interactions.py",
+      "line": 30,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.workspace_id",
+      "source": "agent/interactions.py",
+      "line": 31,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "SurfaceRef.workspace_name",
+      "source": "agent/interactions.py",
+      "line": 32,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Reaction.emoji",
+      "source": "agent/interactions.py",
+      "line": 45,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Reaction.users",
+      "source": "agent/interactions.py",
+      "line": 46,
+      "annotation": "tuple[Identity, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.kind",
+      "source": "agent/interactions.py",
+      "line": 51,
+      "annotation": "Literal['message', 'message_edit', 'message_delete', 'reaction_add', 'reaction_remove', 'membership', 'presence', 'component']"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.surface",
+      "source": "agent/interactions.py",
+      "line": 52,
+      "annotation": "SurfaceRef"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.actor",
+      "source": "agent/interactions.py",
+      "line": 53,
+      "annotation": "Identity | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.message",
+      "source": "agent/interactions.py",
+      "line": 54,
+      "annotation": "Any"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.message_id",
+      "source": "agent/interactions.py",
+      "line": 55,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.correlation_id",
+      "source": "agent/interactions.py",
+      "line": 56,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "InteractionEvent.occurred_at",
+      "source": "agent/interactions.py",
+      "line": 57,
+      "annotation": "datetime"
+    },
+    {
+      "kind": "contract field",
+      "name": "Artifact.filename",
+      "source": "agent/interactions.py",
+      "line": 73,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Artifact.data",
+      "source": "agent/interactions.py",
+      "line": 74,
+      "annotation": "bytes"
+    },
+    {
+      "kind": "contract field",
+      "name": "Artifact.content_type",
+      "source": "agent/interactions.py",
+      "line": 75,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.channel_id",
+      "source": "agent/interactions.py",
+      "line": 80,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.text",
+      "source": "agent/interactions.py",
+      "line": 81,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.kind",
+      "source": "agent/interactions.py",
+      "line": 82,
+      "annotation": "Literal['utterance', 'status', 'error', 'command', 'artifact']"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.visibility",
+      "source": "agent/interactions.py",
+      "line": 83,
+      "annotation": "Literal['public', 'private']"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.recipient_id",
+      "source": "agent/interactions.py",
+      "line": 84,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.reply_to_id",
+      "source": "agent/interactions.py",
+      "line": 85,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.artifacts",
+      "source": "agent/interactions.py",
+      "line": 86,
+      "annotation": "tuple[Artifact, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.idempotency_key",
+      "source": "agent/interactions.py",
+      "line": 87,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.root_id",
+      "source": "agent/interactions.py",
+      "line": 88,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.depth",
+      "source": "agent/interactions.py",
+      "line": 89,
+      "annotation": "int"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.source_platform",
+      "source": "agent/interactions.py",
+      "line": 90,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "Output.source_message_id",
+      "source": "agent/interactions.py",
+      "line": 91,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "DeliveryReceipt.channel_id",
+      "source": "agent/interactions.py",
+      "line": 96,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "DeliveryReceipt.message_ids",
+      "source": "agent/interactions.py",
+      "line": 97,
+      "annotation": "tuple[str, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "DeliveryReceipt.status",
+      "source": "agent/interactions.py",
+      "line": 98,
+      "annotation": "Literal['sent', 'uncertain']"
+    },
+    {
+      "kind": "contract field",
+      "name": "DeliveryReceipt.idempotency_key",
+      "source": "agent/interactions.py",
+      "line": 99,
+      "annotation": "str | None"
+    },
+    {
+      "kind": "contract field",
+      "name": "DeliveryReceipt.platform",
+      "source": "agent/interactions.py",
+      "line": 100,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.artifacts",
+      "source": "agent/interactions.py",
+      "line": 105,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.private_delivery",
+      "source": "agent/interactions.py",
+      "line": 106,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.delivery_ids",
+      "source": "agent/interactions.py",
+      "line": 107,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.edit",
+      "source": "agent/interactions.py",
+      "line": 108,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.delete",
+      "source": "agent/interactions.py",
+      "line": 109,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.streaming",
+      "source": "agent/interactions.py",
+      "line": 110,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.reactions",
+      "source": "agent/interactions.py",
+      "line": 111,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.components",
+      "source": "agent/interactions.py",
+      "line": 112,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "Capabilities.voice",
+      "source": "agent/interactions.py",
+      "line": 113,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.name",
+      "source": "agent/interactions.py",
+      "line": 145,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.arguments",
+      "source": "agent/interactions.py",
+      "line": 146,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.actor",
+      "source": "agent/interactions.py",
+      "line": 147,
+      "annotation": "Identity"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.agent",
+      "source": "agent/interactions.py",
+      "line": 148,
+      "annotation": "Identity"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.surface",
+      "source": "agent/interactions.py",
+      "line": 149,
+      "annotation": "SurfaceRef"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.targets",
+      "source": "agent/interactions.py",
+      "line": 150,
+      "annotation": "tuple[Identity, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.self_action",
+      "source": "agent/interactions.py",
+      "line": 151,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.operator",
+      "source": "agent/interactions.py",
+      "line": 152,
+      "annotation": "bool"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandRequest.source",
+      "source": "agent/interactions.py",
+      "line": 153,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandResult.text",
+      "source": "agent/interactions.py",
+      "line": 158,
+      "annotation": "str"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandResult.artifacts",
+      "source": "agent/interactions.py",
+      "line": 159,
+      "annotation": "tuple[Artifact, ...]"
+    },
+    {
+      "kind": "contract field",
+      "name": "CommandResult.visibility",
+      "source": "agent/interactions.py",
+      "line": 160,
+      "annotation": "Literal['public', 'private']"
+    },
+    {
+      "kind": "contract method",
+      "name": "NormalizedAttachment.read",
+      "source": "agent/adapters/base.py",
+      "line": 28,
+      "signature": "self",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.normalize",
+      "source": "agent/adapters/base.py",
+      "line": 78,
+      "signature": "self, message: Any, **kwargs",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.deliver",
+      "source": "agent/adapters/base.py",
+      "line": 83,
+      "signature": "self, output: Output",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.edit_delivery",
+      "source": "agent/adapters/base.py",
+      "line": 93,
+      "signature": "self, receipt: DeliveryReceipt, text: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.delete_delivery",
+      "source": "agent/adapters/base.py",
+      "line": 96,
+      "signature": "self, receipt: DeliveryReceipt",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.send",
+      "source": "agent/adapters/base.py",
+      "line": 104,
+      "signature": "self, channel_id: str, text: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.thinking",
+      "source": "agent/adapters/base.py",
+      "line": 109,
+      "signature": "self, channel_id: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.fetch_history",
+      "source": "agent/adapters/base.py",
+      "line": 128,
+      "signature": "self, channel_id: str, limit: int, skip_id: str | None=None",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.format_context_header",
+      "source": "agent/adapters/base.py",
+      "line": 145,
+      "signature": "self, msg: NormalizedMessage",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.format_response",
+      "source": "agent/adapters/base.py",
+      "line": 156,
+      "signature": "self, response: str, msg: NormalizedMessage",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.sanitize_content",
+      "source": "agent/adapters/base.py",
+      "line": 170,
+      "signature": "self, content: str, msg: NormalizedMessage",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.invoke_embedded_commands",
+      "source": "agent/adapters/base.py",
+      "line": 182,
+      "signature": "self, response: str, msg: NormalizedMessage",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "PlatformAdapter.send_response",
+      "source": "agent/adapters/base.py",
+      "line": 193,
+      "signature": "self, channel_id: str, text: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "InteractionBridge.__init__",
+      "source": "agent/bridge.py",
+      "line": 12,
+      "signature": "self, routes=()",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "InteractionBridge.register",
+      "source": "agent/bridge.py",
+      "line": 16,
+      "signature": "self, platform, runtime, transport",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "InteractionBridge.forward",
+      "source": "agent/bridge.py",
+      "line": 23,
+      "signature": "self, message",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "DeliveryLedger.__init__",
+      "source": "agent/delivery.py",
+      "line": 25,
+      "signature": "self, path",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "DeliveryLedger.reserve",
+      "source": "agent/delivery.py",
+      "line": 33,
+      "signature": "self, output",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "DeliveryLedger.complete",
+      "source": "agent/delivery.py",
+      "line": 52,
+      "signature": "self, receipt",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "DeliveryLedger.record_origin",
+      "source": "agent/delivery.py",
+      "line": 58,
+      "signature": "self, receipt, source_platform, source_id",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "DeliveryLedger.origin_for",
+      "source": "agent/delivery.py",
+      "line": 64,
+      "signature": "self, platform, message_id",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "Identity.key",
+      "source": "agent/interactions.py",
+      "line": 21,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceRef.location",
+      "source": "agent/interactions.py",
+      "line": 35,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.surface",
+      "source": "agent/interactions.py",
+      "line": 133,
+      "signature": "self, surface_id: str",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.history",
+      "source": "agent/interactions.py",
+      "line": 134,
+      "signature": "self, surface: SurfaceRef, limit: int",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.normalized_history",
+      "source": "agent/interactions.py",
+      "line": 135,
+      "signature": "self, surface: SurfaceRef, limit: int",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.related_users",
+      "source": "agent/interactions.py",
+      "line": 136,
+      "signature": "self, source_user_id: str, memory: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.send",
+      "source": "agent/interactions.py",
+      "line": 137,
+      "signature": "self, surface: SurfaceRef, content: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.message_user",
+      "source": "agent/interactions.py",
+      "line": 138,
+      "signature": "self, user: Identity, content: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.format_response",
+      "source": "agent/interactions.py",
+      "line": 139,
+      "signature": "self, surface: SurfaceRef, content: str",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "SurfaceGateway.thinking",
+      "source": "agent/interactions.py",
+      "line": 140,
+      "signature": "self, surface: SurfaceRef",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.agent_id",
+      "source": "agent/runtime.py",
+      "line": 30,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.agent_name",
+      "source": "agent/runtime.py",
+      "line": 39,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.processing_enabled",
+      "source": "agent/runtime.py",
+      "line": 52,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.amygdala_response",
+      "source": "agent/runtime.py",
+      "line": 61,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.amygdala_response",
+      "source": "agent/runtime.py",
+      "line": 66,
+      "signature": "self, value: int",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.resolve_user",
+      "source": "agent/runtime.py",
+      "line": 72,
+      "signature": "self, user_id: str",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.call_api",
+      "source": "agent/runtime.py",
+      "line": 85,
+      "signature": "self, **kwargs",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.update_api_temperature",
+      "source": "agent/runtime.py",
+      "line": 98,
+      "signature": "self, temperature: float",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.update_api_top_p",
+      "source": "agent/runtime.py",
+      "line": 100,
+      "signature": "self, top_p: float",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.build_tools_for_message",
+      "source": "agent/runtime.py",
+      "line": 102,
+      "signature": "self, msg: Any",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.identity",
+      "source": "agent/runtime.py",
+      "line": 107,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.surface_gateway",
+      "source": "agent/runtime.py",
+      "line": 110,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.turns",
+      "source": "agent/runtime.py",
+      "line": 113,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.settings",
+      "source": "agent/runtime.py",
+      "line": 116,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.memory_index",
+      "source": "agent/runtime.py",
+      "line": 119,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.build_background_tools",
+      "source": "agent/runtime.py",
+      "line": 121,
+      "signature": "self, related: dict[str, Identity]",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.track_task",
+      "source": "agent/runtime.py",
+      "line": 122,
+      "signature": "self, task: Any",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.set_processing_enabled",
+      "source": "agent/runtime.py",
+      "line": 123,
+      "signature": "self, enabled: bool",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.can_read_surface",
+      "source": "agent/runtime.py",
+      "line": 124,
+      "signature": "self, actor: Identity, surface: SurfaceRef",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.set_background",
+      "source": "agent/runtime.py",
+      "line": 125,
+      "signature": "self, which: str, enabled: bool",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.close",
+      "source": "agent/runtime.py",
+      "line": 126,
+      "signature": "self",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.spike_processor",
+      "source": "agent/runtime.py",
+      "line": 133,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "AgentRuntime.logger",
+      "source": "agent/runtime.py",
+      "line": 142,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator.__init__",
+      "source": "agent/turns.py",
+      "line": 15,
+      "signature": "self, *, logger=None, completed_limit=2048, max_pending=64, timeout_seconds=300",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator.metadata",
+      "source": "agent/turns.py",
+      "line": 27,
+      "signature": "self",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator.turn",
+      "source": "agent/turns.py",
+      "line": 31,
+      "signature": "self, message_id: str, metadata: dict",
+      "asynchronous": true
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator.track_task",
+      "source": "agent/turns.py",
+      "line": 60,
+      "signature": "self, task",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator._done",
+      "source": "agent/turns.py",
+      "line": 67,
+      "signature": "self, task",
+      "asynchronous": false
+    },
+    {
+      "kind": "contract method",
+      "name": "TurnCoordinator.close",
+      "source": "agent/turns.py",
+      "line": 72,
+      "signature": "self",
+      "asynchronous": true
+    },
+    {
+      "kind": "shared command",
+      "name": "add_memory",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "ask_repo",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "attention",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "clear_memories",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "clear_todos",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "dmn",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "get_logs",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "goal",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "help",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "index_repo",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "kill",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "mentions",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "persona",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "reader",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "repo_file_chat",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "reranking",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "resume",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "search_memories",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "spike",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "summarize",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "todo",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "shared command",
+      "name": "todont",
+      "source": "agent/agent_commands.py",
+      "line": 11
+    },
+    {
+      "kind": "tool declaration",
+      "name": "get_time",
+      "source": "agent/api_client.py",
+      "line": 1565
+    },
+    {
+      "kind": "tool declaration",
+      "name": "bookshelf_begin",
+      "source": "agent/reading.py",
+      "line": 184
+    },
+    {
+      "kind": "tool declaration",
+      "name": "spike_reach_channel",
+      "source": "agent/spike.py",
+      "line": 610
+    },
+    {
+      "kind": "tool declaration",
+      "name": "spike_message_user",
+      "source": "agent/spike.py",
+      "line": 654
+    },
+    {
+      "kind": "tool declaration",
+      "name": "spike_search_user_memories",
+      "source": "agent/spike.py",
+      "line": 710
+    },
+    {
+      "kind": "tool declaration",
+      "name": "spike_choose_silence",
+      "source": "agent/spike.py",
+      "line": 724
+    },
+    {
+      "kind": "tool declaration",
+      "name": "bookshelf_status",
+      "source": "agent/tools/bookshelf/toolset.py",
+      "line": 138
+    },
+    {
+      "kind": "tool declaration",
+      "name": "bookshelf_list",
+      "source": "agent/tools/bookshelf/toolset.py",
+      "line": 143
+    },
+    {
+      "kind": "tool declaration",
+      "name": "bookshelf_begin",
+      "source": "agent/tools/bookshelf/toolset.py",
+      "line": 148
+    },
+    {
+      "kind": "tool declaration",
+      "name": "bookshelf_add",
+      "source": "agent/tools/bookshelf/toolset.py",
+      "line": 160
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_list",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 98
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_set_goal",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 99
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_add",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 100
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_remove",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 101
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_clear",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 102
+    },
+    {
+      "kind": "tool declaration",
+      "name": "todo_share",
+      "source": "agent/tools/todos/toolset.py",
+      "line": 103
+    }
+  ]
+}

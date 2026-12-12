@@ -1,404 +1,374 @@
-"""Launch page for the Agent Manager TUI."""
+"""Launch tab: pick an agent, give each role a model, start or stop it.
 
-import io, os, sys, asyncio, subprocess, contextlib
-from typing import Optional, Any
+Layers: LaunchText (wording) · LaunchView (what the tab renders) · LaunchSelection
+(tui.launch_profile, the saved choices) · AgentOverrides (the one config writer)
+· MANAGER (processes). Rows are RowSpec data built by tui.widgets.
+"""
 
+import asyncio
+
+from pydantic import BaseModel
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, ScrollableContainer
-from textual.widgets import Label, ListView, Input, Button, RichLog
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.widgets import Button, Input, Select
 
-from tui.shared import (
-    SCRIPT_DIR, STATE, PATHS, SUPPORTED_APIS, BotInstance,
-    discover_bots, check_api_available, get_default_model,
-    get_api_env_key, get_models_for_api, SelectableItem,
+# tui.shared puts agent/ on sys.path, so it must be imported before bot_config.
+from tui.shared import STATE, PATHS, SUPPORTED_APIS, check_api_available, check_model, get_default_model, models_for
+from bot_config import EmbeddingConfig, ModelChoice
+from config_edits import AgentOverrides, default_settings
+from tui.embedding_service import (
+    preferred_profile, provider_profile, load_profile, save_profile,
+    list_embedding_models, check_profile, EmbeddingServer,
 )
+from tui.instances import MANAGER, stream_lines
+from tui.launch_profile import CHRONPRESSION, EMBEDDING_PROVIDERS, GENERATION_ROLES, LaunchSelection
+from tui.theme import THEME
+from tui.widgets import AgentPicker, FieldSpec, ModelRoleCard, RoleSource, RowSpec, StatusLine, styled_line
 
 
-class BotInstanceCard(Vertical):
-    """Widget representing a running bot instance with controls and log output."""
+class LaunchText(BaseModel):
+    chat: str = "Chat"
+    embedding: str = "Embedding"
+    dmn: str = "DMN"
+    reader: str = "Reader"
+    launch: str = "Launch"
+    stop: str = "Stop"
+    save: str = "Save"
+    stop_all: str = "Stop all"
+    serve: str = "Serve"
+    stop_serving: str = "Stop serving"
+    max_output: str = "max output"
+    server_default: str = "server default"
+    hf_repo: str = "hf repo:quant"
+    launcher: str = "launcher"
+    max_input: str = "max input"
+    passage: str = "passage"
+    provider_off: str = "{api} (off)"
+    choose_agent: str = "choose an agent"
+    select_agent: str = "select an agent"
+    saved: str = "saved"
+    embedding_saved: str = "saved · restart running agents to apply"
+    embedding_loaded: str = "loaded"
+    load_failed: str = "load failed: {error}"
+    serve_llama_only: str = "serving is for llama-server profiles"
+    server_starting: str = "starting (first run downloads weights) · log {path}"
+    server_exited: str = "server exited · log {path}"
+    server_still_starting: str = "still starting · Check when ready · log {path}"
+    server_stopped: str = "stopped (servers started elsewhere are left running)"
+    enter_embedding_model: str = "enter an embedding model"
 
-    def __init__(self, instance: BotInstance):
-        super().__init__(id=f"card-{instance.instance_id}")
-        self.instance = instance
 
-    def compose(self) -> ComposeResult:
-        inst = self.instance
-        yield Horizontal(
-            Label(f"[bold]{inst.bot_name}[/bold] [dim]{inst.api}/{inst.model}[/dim]", classes="card-title"),
-            Label("[bold]● RUNNING[/bold]", id=f"status-{inst.instance_id}", classes="card-status"),
-            Button("Stop", variant="error", id=f"stop-{inst.instance_id}", classes="card-btn"),
-            Button("Log", id=f"toggle-log-{inst.instance_id}", classes="card-btn"),
-            classes="card-header",
-        )
-        yield RichLog(id=f"log-{inst.instance_id}", highlight=True, markup=True, wrap=True, classes="card-log")
+TEXT = LaunchText()
 
-    def get_log(self) -> RichLog:
-        return self.query_one(f"#log-{self.instance.instance_id}", RichLog)
 
-    def update_status(self, running: bool):
-        status = self.query_one(f"#status-{self.instance.instance_id}", Label)
-        status.update("[bold]● RUNNING[/bold]" if running else "[dim]● STOPPED[/dim]")
+class LaunchView(BaseModel):
+    """Everything the tab renders, read from the cards."""
+    agent: str | None = None
+    selection: LaunchSelection | None = None
+    embedding: str = ""
+    running: bool = False
 
-    def toggle_log_visibility(self):
-        self.toggle_class("expanded")
+    def summary(self) -> str:
+        parts = [self.agent or TEXT.choose_agent]
+        if self.selection:
+            parts.append(self.selection.describe())
+        if self.embedding:
+            parts.append(f"embedding {self.embedding}")
+        return " · ".join(part for part in parts if part)
+
+
+# Kept for callers and tests that stream into any object with write(Text).
+async def _stream_process_log(stream, log, keep_running=lambda: True):
+    await stream_lines(stream, lambda line: log.write(styled_line(line)), keep_running)
 
 
 class LaunchPage(Vertical):
     def compose(self) -> ComposeResult:
-        yield Horizontal(
-            Vertical(
-                Horizontal(
-                    Vertical(
-                        Label("[bold]Bot[/bold]"),
-                        ListView(id="bot-list"),
-                        classes="launch-col",
-                    ),
-                    Vertical(
-                        Label("[bold]API[/bold]"),
-                        ListView(id="api-list"),
-                        #Label("[bold]Model[/bold]", classes="section-label"),
-                        ListView(id="model-list"),
-                        Input(placeholder="or type model", id="model-input"),
-                        classes="launch-col",
-                    ),
-                    Vertical(
-                        Label("[bold]DMN[/bold] [dim](optional)[/dim]"),
-                        ListView(id="dmn-api-list"),
-                        ListView(id="dmn-model-list"),
-                        Input(placeholder="or type dmn model", id="dmn-model-input"),
-                        classes="launch-col",
-                    ),
-                    id="launch-selectors",
-                ),
-                Label("", id="config-summary"),
-                Horizontal(
-                    Button("Launch Bot", variant="success", id="launch-btn"),
-                    Button("Stop All", variant="error", id="stop-all-btn"),
-                    id="launch-buttons",
-                ),
-                id="config-panel",
-            ),
-            Vertical(
-                Label("[bold]Running Instances[/bold]"),
-                Label("[dim]No bots running[/dim]", id="no-instances-label"),
-                ScrollableContainer(id="instances-container"),
-                id="instances-panel",
-            ),
-            id="launch-root",
-        )
+        self._settings = default_settings()  # Until an agent is chosen.
+        self._embedding_profile = preferred_profile()
+        profile = self._embedding_profile
+        yield VerticalScroll(
+            StatusLine(id="config-summary"),
+            Horizontal(
+                AgentPicker(id="launch-agent"),
+                *(spec.build() for spec in (
+                    FieldSpec(kind="button", id="launch-btn", text=TEXT.launch, variant="success"),
+                    FieldSpec(kind="button", id="launch-save", text=TEXT.save),
+                    FieldSpec(kind="button", id="stop-all-btn", text=TEXT.stop_all, variant="error"),
+                )),
+                id="launch-buttons"),
+            Grid(
+                ModelRoleCard("chat", TEXT.chat, "chat", self._generation_source(), rows=[
+                    RowSpec(fields=[FieldSpec(kind="input", id="chat-max-output", title=TEXT.max_output,
+                                              placeholder=TEXT.server_default, integer=True)]),
+                ]),
+                ModelRoleCard("embedding", TEXT.embedding, "embed", self._embedding_source(), rows=[
+                    RowSpec(fields=[
+                        FieldSpec(kind="input", id="embed-hf", title=TEXT.hf_repo, value=profile.hf_repo),
+                        FieldSpec(kind="input", id="embed-executable", title=TEXT.launcher, value=profile.executable),
+                    ]),
+                    RowSpec(fields=[
+                        FieldSpec(kind="input", id="embed-tokens", title=TEXT.max_input,
+                                  value=str(profile.max_embed_tokens), integer=True),
+                        FieldSpec(kind="input", id="embed-passages", title=TEXT.passage,
+                                  value=str(profile.passage_tokens), integer=True),
+                    ]),
+                ], actions=[
+                    FieldSpec(kind="button", id="embed-start", text=TEXT.serve, classes="role-action"),
+                    FieldSpec(kind="button", id="embed-stop", text=TEXT.stop_serving, classes="role-action"),
+                ]),
+                ModelRoleCard("dmn", TEXT.dmn, "dmn", self._generation_source(
+                    follows_chat=True, extra_models=[(CHRONPRESSION, CHRONPRESSION)])),
+                ModelRoleCard("reader", TEXT.reader, "reader", self._generation_source(follows_chat=True)),
+                id="role-grid"),
+            id="config-panel")
 
+    # ── role sources ─────────────────────────────────────────────────────────
+    def _generation_source(self, follows_chat=False, extra_models=()):
+        def providers():
+            return [(api if check_api_available(api) else TEXT.provider_off.format(api=api), api) for api in SUPPORTED_APIS]
+        return RoleSource(
+            providers=providers,
+            defaults=lambda provider: (get_default_model(provider),
+                                       self._settings.providers.for_provider(provider).api_base or ""),
+            discover=lambda provider, base, model: models_for(self._settings, provider, base),
+            check=lambda provider, model, base: check_model(self._settings, provider, model, base),
+            extra_models=list(extra_models), follows_chat=follows_chat)
+
+    def _embedding_source(self):
+        async def discover(provider, base, model):
+            profile = self._embedding_profile.model_copy(update={"provider": provider, "api_base": base, "model": model})
+            return await list_embedding_models(profile)
+
+        async def check(provider, model, base):
+            profile = self._read_embedding_profile()
+            result = await check_profile(profile)
+            if result.get("available") and self._read_embedding_profile() == profile:
+                profile.dimensions = result["dimensions"]
+                self._embedding_profile = profile
+            return result
+
+        def defaults(provider):
+            profile = provider_profile(provider)
+            return profile.model, profile.api_base
+
+        return RoleSource(providers=lambda: list(EMBEDDING_PROVIDERS), defaults=defaults, discover=discover,
+                          check=check, on_defaults=self._embedding_defaults)
+
+    def _embedding_defaults(self, provider):
+        self.query_one("#embed-tokens", Input).value = str(provider_profile(provider).max_embed_tokens)
+
+    def card(self, role) -> ModelRoleCard:
+        return self.query_one(f"#role-{role}", ModelRoleCard)
+
+    # ── lifecycle ────────────────────────────────────────────────────────────
     def on_mount(self):
+        self._embedding_server = EmbeddingServer()
+        self._unsubscribe = MANAGER.subscribe(self._on_instances)
         self._populate_bots()
-        self._populate_apis()
-        self._populate_dmn_apis()
-        self.query_one("#dmn-model-list", ListView).append(
-            SelectableItem("chronpression", "chronpression", "no LLM required", True)
-        )
+        self._show_selection(LaunchSelection.load("", self._settings, SUPPORTED_APIS[0]))
+        self._set_embedding_profile(self._embedding_profile, announce=False)
+        self._scan_existing_pids()
+
+    def on_unmount(self):
+        if getattr(self, "_unsubscribe", None):
+            self._unsubscribe()
+
+    def on_resize(self, event):
+        columns = 2 if event.size.width >= THEME.layout.two_column_min_width else 1
+        self.query_one("#role-grid", Grid).styles.grid_size_columns = columns
 
     def _populate_bots(self):
-        lv = self.query_one("#bot-list", ListView)
-        lv.clear()
-        for bot in discover_bots():
-            has_cfg = PATHS.bot_system_prompts(bot).exists()
-            lv.append(SelectableItem(bot, bot, "ready" if has_cfg else "no config", has_cfg))
-
-    def _populate_apis(self):
-        lv = self.query_one("#api-list", ListView)
-        lv.clear()
-        for api in SUPPORTED_APIS:
-            avail = check_api_available(api)
-            lv.append(SelectableItem(api.upper(), api, get_default_model(api), avail))
-
-    def _populate_dmn_apis(self):
-        lv = self.query_one("#dmn-api-list", ListView)
-        lv.clear()
-        lv.append(SelectableItem("(same)", "", "use main api", True))
-        for api in SUPPORTED_APIS:
-            avail = check_api_available(api)
-            lv.append(SelectableItem(api.upper(), api, "", avail))
-
-    @work(thread=True)
-    def _fetch_models(self, api: str) -> list[str]:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            result = get_models_for_api(api)
-        captured = buf.getvalue().strip()
-        if captured and hasattr(self.app, "push_console"):
-            try:
-                self.app.call_from_thread(self.app.push_console, captured)
-            except Exception:
-                pass
-        return result
-
-    async def _populate_models(self, api: str, target: str = "#model-list"):
-        lv = self.query_one(target, ListView)
-        lv.clear()
-        lv.loading = True
-        models = await self._fetch_models(api).wait()
-        lv.loading = False
-        d = get_default_model(api)
-        if target == "#dmn-model-list":
-            lv.append(SelectableItem("(same)", "", "use main model", True))
-            lv.append(SelectableItem("chronpression", "chronpression", "no LLM required", True))
-        for m in models:
-            lv.append(SelectableItem(m, m, "(default)" if m == d else "", True))
-
-    @on(ListView.Selected, "#bot-list")
-    async def on_bot_selected(self, event: ListView.Selected):
-        if isinstance(event.item, SelectableItem):
-            STATE.selected_bot = event.item.value
-            self._update_summary()
-            self.app.update_global_status()
-
-    @on(ListView.Selected, "#api-list")
-    async def on_api_selected(self, event: ListView.Selected):
-        if isinstance(event.item, SelectableItem):
-            STATE.selected_api = event.item.value
-            STATE.selected_model = get_default_model(STATE.selected_api)
-            await self._populate_models(STATE.selected_api)
-            self._update_summary()
-            self.app.update_global_status()
-
-    @on(ListView.Selected, "#model-list")
-    def on_model_selected(self, event: ListView.Selected):
-        if isinstance(event.item, SelectableItem):
-            STATE.selected_model = event.item.value
-            self.query_one("#model-input", Input).value = event.item.value
-            self._update_summary()
-            self.app.update_global_status()
-
-    @on(Input.Changed, "#model-input")
-    def on_model_input(self, event: Input.Changed):
-        v = event.value.strip()
-        if v:
-            STATE.selected_model = v
-            self._update_summary()
-            self.app.update_global_status()
-
-    @on(ListView.Selected, "#dmn-api-list")
-    async def on_dmn_api_selected(self, event: ListView.Selected):
-        if isinstance(event.item, SelectableItem):
-            val = event.item.value
-            if val:
-                STATE.dmn_api = val
-                await self._populate_models(val, "#dmn-model-list")
-            else:
-                STATE.dmn_api = None
-                self.query_one("#dmn-model-list", ListView).clear()
-            self._update_summary()
-
-    @on(ListView.Selected, "#dmn-model-list")
-    def on_dmn_model_selected(self, event: ListView.Selected):
-        if isinstance(event.item, SelectableItem):
-            val = event.item.value
-            STATE.dmn_model = val if val else None
-            if val:
-                self.query_one("#dmn-model-input", Input).value = val
-            self._update_summary()
-
-    @on(Input.Changed, "#dmn-model-input")
-    def on_dmn_model_input(self, event: Input.Changed):
-        v = event.value.strip()
-        STATE.dmn_model = v if v else None
-        self._update_summary()
-
-    def _update_summary(self):
-        parts = []
-        if STATE.selected_bot:
-            parts.append(STATE.selected_bot)
-        if STATE.selected_api:
-            parts.append(STATE.selected_api)
-        if STATE.selected_model:
-            parts.append(STATE.selected_model)
-        if STATE.dmn_api or STATE.dmn_model:
-            dmn_parts = []
-            if STATE.dmn_api:
-                dmn_parts.append(STATE.dmn_api)
-            if STATE.dmn_model:
-                dmn_parts.append(STATE.dmn_model)
-            parts.append(f"DMN:{'/'.join(dmn_parts)}")
-        self.query_one("#config-summary", Label).update(" / ".join(parts))
-
-    @on(Button.Pressed, "#launch-btn")
-    async def on_launch(self):
-        if not STATE.selected_bot or not STATE.selected_api:
-            return
-        if STATE.is_bot_running(STATE.selected_bot):
-            return
-        instance = BotInstance(
-            bot_name=STATE.selected_bot,
-            api=STATE.selected_api,
-            model=STATE.selected_model or get_default_model(STATE.selected_api),
-            dmn_api=STATE.dmn_api,
-            dmn_model=STATE.dmn_model,
-        )
-        STATE.instances[instance.bot_name] = instance
-        await self._add_instance_card(instance)
-        self.app.update_global_status()
-        self._run_bot(instance)
+        self.query_one("#launch-agent", AgentPicker).refresh_agents()
 
     @work()
-    async def _run_bot(self, instance: BotInstance):
+    async def _scan_existing_pids(self):
+        await MANAGER.scan_existing()
+
+    @on(Select.Changed, "#launch-agent")
+    def on_agent_selected(self, event: Select.Changed):
+        if isinstance(event.value, str):
+            self._load_agent(event.value)
+
+    def _load_agent(self, agent):
+        STATE.selected_bot = agent
         try:
-            card = self.query_one(f"#card-{instance.instance_id}", BotInstanceCard)
-            log = card.get_log()
-        except Exception:
+            self._settings = AgentOverrides(agent, PATHS.cache_dir).settings()
+            self._show_selection(LaunchSelection.load(agent, self._settings, SUPPORTED_APIS[0]))
+            self._set_embedding_profile(load_profile(PATHS.cache_dir, agent))
+        except Exception as exc:
+            self.card("chat").status(TEXT.load_failed.format(error=exc))
+        self._show_view()
+
+    def _show_selection(self, selection: LaunchSelection):
+        for role in GENERATION_ROLES:
+            choice = selection.role(role)
+            model = choice.model or (get_default_model(choice.provider) if choice.provider else "")
+            self.card(role).set_value(choice.provider or None, model,
+                                      selection.endpoints.get(role) if choice.provider else None)
+        cap = selection.max_output_tokens
+        self.query_one("#chat-max-output", Input).value = "" if cap is None else str(cap)
+
+    def selection(self) -> LaunchSelection | None:
+        if not STATE.selected_bot:
+            return None
+        cap = self.query_one("#chat-max-output", Input).value.strip()
+        roles = {role: ModelChoice(provider=self.card(role).provider or None, model=self.card(role).model or None)
+                 for role in GENERATION_ROLES}
+        return LaunchSelection(agent=STATE.selected_bot, **roles,
+                               endpoints={role: self.card(role).endpoint for role in GENERATION_ROLES},
+                               max_output_tokens=int(cap) if cap else None)
+
+    def view(self) -> LaunchView:
+        embed = self.card("embedding")
+        agent = STATE.selected_bot
+        return LaunchView(agent=agent, selection=self.selection(),
+                          embedding="/".join(v for v in (embed.provider, embed.model) if v),
+                          running=bool(agent and STATE.is_bot_running(agent)))
+
+    @on(ModelRoleCard.Changed)
+    def _on_role_changed(self, event: ModelRoleCard.Changed):
+        self._show_view()
+
+    def _show_view(self):
+        view = self.view()
+        if view.selection:
+            chat, dmn, reader = (view.selection.role(role) for role in GENERATION_ROLES)
+            STATE.selected_api, STATE.selected_model = chat.provider, chat.model
+            STATE.dmn_api, STATE.dmn_model = dmn.provider, dmn.model
+            STATE.reader_api, STATE.reader_model = reader.provider, reader.model
+        self.query_one("#config-summary", StatusLine).show(view.summary())
+        button = self.query_one("#launch-btn", Button)
+        button.label, button.variant = (TEXT.stop, "error") if view.running else (TEXT.launch, "success")
+        if hasattr(self.app, "update_global_status"):
+            self.app.update_global_status()
+
+    # ── saving ───────────────────────────────────────────────────────────────
+    def _save_all(self) -> LaunchSelection:
+        selection = self.selection()
+        if selection is None:
+            raise ValueError(TEXT.select_agent)
+        store = AgentOverrides(selection.agent, PATHS.cache_dir)
+        store.apply(selection.change(store.settings()))
+        self._save_embedding()
+        self._settings = store.settings()
+        return selection
+
+    @on(Button.Pressed, "#launch-save")
+    def on_save(self):
+        try:
+            self._save_all()
+            self.card("chat").status(TEXT.saved)
+        except Exception as exc:
+            self.card("chat").status(str(exc))
+
+    # ── embedding profile (more fields than a generation role) ───────────────
+    def _embedding_status(self, value):
+        self.card("embedding").status(value)
+
+    def _set_embedding_profile(self, profile, announce=True):
+        self._embedding_profile = profile
+        for key, value in (("hf", profile.hf_repo), ("executable", profile.executable),
+                           ("tokens", str(profile.max_embed_tokens)), ("passages", str(profile.passage_tokens))):
+            self.query_one("#embed-" + key, Input).value = value
+        self.card("embedding").set_value(profile.provider, profile.model, profile.api_base)
+        if announce:
+            self._embedding_status(TEXT.embedding_loaded)
+
+    def _read_embedding_profile(self):
+        card = self.card("embedding")
+        values = self._embedding_profile.model_dump()
+        values.update(enabled=True, provider=card.provider, model=card.model, api_base=card.endpoint,
+                      hf_repo=self.query_one("#embed-hf", Input).value.strip(),
+                      max_embed_tokens=int(self.query_one("#embed-tokens", Input).value),
+                      passage_tokens=int(self.query_one("#embed-passages", Input).value),
+                      executable=self.query_one("#embed-executable", Input).value.strip())
+        if not values["model"]:
+            raise ValueError(TEXT.enter_embedding_model)
+        if any(values[key] != getattr(self._embedding_profile, key) for key in ("model", "provider", "api_base", "hf_repo")):
+            values["dimensions"] = None
+        return EmbeddingConfig.model_validate(values)
+
+    def _save_embedding(self):
+        if not STATE.selected_bot:
+            raise ValueError(TEXT.select_agent)
+        profile = self._read_embedding_profile()
+        save_profile(PATHS.cache_dir, STATE.selected_bot, profile)
+        self._embedding_profile = profile
+        self._embedding_status(TEXT.embedding_saved)
+
+    def on_embedding_save(self):
+        try:
+            self._save_embedding()
+        except Exception as exc:
+            self._embedding_status(str(exc))
+
+    @work()
+    async def on_embedding_check(self):
+        await self.card("embedding").run_check()
+
+    @on(Button.Pressed, "#embed-start")
+    @work()
+    async def on_embedding_start(self):
+        if self.card("embedding").provider != "llama-server":
+            self._embedding_status(TEXT.serve_llama_only)
             return
+        try:
+            profile = self._read_embedding_profile()
+            path = PATHS.cache_dir / "tui_environment" / "embedding_server.log"
+            await self._embedding_server.start(profile, path)
+            self._embedding_status(TEXT.server_starting.format(path=path))
+            for _ in range(60):
+                if self._embedding_server.process.returncode is not None:
+                    raise RuntimeError(TEXT.server_exited.format(path=path))
+                try:
+                    result = await check_profile(profile)
+                    if result["available"]:
+                        if self._read_embedding_profile() == profile:
+                            profile.dimensions = result["dimensions"]
+                            self._embedding_profile = profile
+                        self._embedding_status(result["message"])
+                        return
+                except (OSError, asyncio.TimeoutError, RuntimeError):
+                    pass
+                await asyncio.sleep(1)
+            self._embedding_status(TEXT.server_still_starting.format(path=path))
+        except Exception as exc:
+            self._embedding_status(str(exc))
 
-        cmd = [sys.executable, str(PATHS.discord_bot), "--api", instance.api, "--bot-name", instance.bot_name]
-        if instance.model and instance.model != get_default_model(instance.api):
-            cmd.extend(["--model", instance.model])
-        if instance.dmn_model == "chronpression":
-            cmd.append("--use-chronpression")
-        else:
-            if instance.dmn_api:
-                cmd.extend(["--dmn-api", instance.dmn_api])
-            if instance.dmn_model:
-                cmd.extend(["--dmn-model", instance.dmn_model])
+    @on(Button.Pressed, "#embed-stop")
+    async def on_embedding_stop(self):
+        await self._embedding_server.stop()
+        self._embedding_status(TEXT.server_stopped)
 
-        log.write(f"[bold]$ {' '.join(cmd)}[/bold]\n")
+    async def shutdown_embedding(self):
+        if hasattr(self, "_embedding_server"):
+            await self._embedding_server.stop()
 
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-
-        kwargs = {
-            "stdout": asyncio.subprocess.PIPE,
-            "stderr": asyncio.subprocess.STDOUT,
-            "cwd": str(SCRIPT_DIR),
-            "env": env,
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-
-        instance.process = await asyncio.create_subprocess_exec(*cmd, **kwargs)
-        instance.running = True
-        log.write(f"[dim]pid={instance.process.pid}[/dim]\n")
-
-        while instance.running and instance.process.returncode is None:
-            try:
-                line = await asyncio.wait_for(instance.process.stdout.readline(), timeout=0.1)
-                if line:
-                    t = line.decode("utf-8", errors="replace").rstrip()
-                    s = "bold" if "ERROR" in t else "bold" if "WARNING" in t else "" if "INFO" in t else "dim"
-                    log.write(f"[{s}]{t}[/{s}]" if s else t)
-            except asyncio.TimeoutError:
-                continue
-
-        if instance.process.returncode is None:
-            await self._kill_instance(instance, log)
-
-        instance.running = False
-        log.write(f"\n[bold]exited code={instance.process.returncode}[/bold]")
-        card.update_status(False)
-        self.app.update_global_status()
-
-    async def _kill_instance(self, instance: BotInstance, log: RichLog = None):
-        """Gracefully terminate a bot instance via CTRL+C / SIGINT."""
-        if not instance.process or instance.process.returncode is not None:
+    # ── start / stop ─────────────────────────────────────────────────────────
+    @on(Button.Pressed, "#launch-btn")
+    async def on_launch(self):
+        agent = STATE.selected_bot
+        if not agent:
+            self.card("chat").status(TEXT.select_agent)
             return
-
-        pid = instance.process.pid
-        if log:
-            log.write(f"[bold]sending interrupt to pid={pid}...[/bold]\n")
-
-        try:
-            if sys.platform == "win32":
-                import signal
-                os.kill(pid, signal.CTRL_BREAK_EVENT)
-            else:
-                import signal
-                os.killpg(os.getpgid(pid), signal.SIGINT)
-        except Exception as e:
-            if log:
-                log.write(f"[bold]signal error: {e}[/bold]\n")
-
-        try:
-            await asyncio.wait_for(instance.process.wait(), timeout=10)
-            if log:
-                log.write(f"graceful shutdown complete\n")
+        if STATE.is_bot_running(agent):
+            await MANAGER.stop(agent)
             return
-        except asyncio.TimeoutError:
-            if log:
-                log.write(f"[bold]graceful shutdown timeout, forcing...[/bold]\n")
-
         try:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=5)
-            else:
-                instance.process.kill()
-            await asyncio.wait_for(instance.process.wait(), timeout=3)
-        except Exception:
-            pass
-
-        if log:
-            log.write(f"process terminated\n")
-
-    async def _add_instance_card(self, instance: BotInstance):
-        """Add a new instance card to the instances panel."""
-        container = self.query_one("#instances-container", ScrollableContainer)
-        # Evict any stale card from a previous run of the same bot
-        try:
-            await self.query_one(f"#card-{instance.instance_id}", BotInstanceCard).remove()
-        except Exception:
-            pass
-        self.query_one("#no-instances-label", Label).display = False
-        await container.mount(BotInstanceCard(instance))
-
-    def _remove_instance_card(self, bot_name: str):
-        """Remove an instance card from the instances panel."""
-        instance = STATE.instances.get(bot_name)
-        if not instance:
-            return
-        inst_id = instance.instance_id
-        try:
-            card = self.query_one(f"#card-{inst_id}", BotInstanceCard)
-            card.remove()
-        except Exception:
-            pass
-        del STATE.instances[bot_name]
-        if not STATE.instances:
-            self.query_one("#no-instances-label", Label).display = True
+            selection = self._save_all()
+            await MANAGER.start(selection.instance(get_default_model))
+        except Exception as exc:
+            self.card("chat").status(str(exc))
+            if hasattr(self.app, "notify"):
+                self.app.notify(str(exc), severity="warning")
 
     @on(Button.Pressed, "#stop-all-btn")
     async def on_stop_all(self):
-        """Stop all running bot instances."""
-        for bot_name, instance in list(STATE.instances.items()):
-            if instance.running:
-                instance.running = False
-                try:
-                    card = self.query_one(f"#card-{instance.instance_id}", BotInstanceCard)
-                    log = card.get_log()
-                    await self._kill_instance(instance, log)
-                    card.update_status(False)
-                except Exception:
-                    pass
-        self.app.update_global_status()
+        await MANAGER.stop_all()
 
-    @on(Button.Pressed)
-    async def on_button_pressed(self, event: Button.Pressed):
-        """Handle button presses for instance cards."""
-        bid = event.button.id or ""
-
-        if bid.startswith("stop-"):
-            inst_id = bid[5:]
-            for bot_name, instance in STATE.instances.items():
-                if instance.instance_id == inst_id and instance.running:
-                    instance.running = False
-                    try:
-                        card = self.query_one(f"#card-{inst_id}", BotInstanceCard)
-                        log = card.get_log()
-                        await self._kill_instance(instance, log)
-                        card.update_status(False)
-                    except Exception:
-                        pass
-                    self.app.update_global_status()
-                    break
-
-        elif bid.startswith("toggle-log-"):
-            inst_id = bid[11:]
-            try:
-                card = self.query_one(f"#card-{inst_id}", BotInstanceCard)
-                card.toggle_log_visibility()
-            except Exception:
-                pass
+    def _on_instances(self, event, instance, line):
+        # Running agents are listed on the Logs tab; here only Launch/Stop follows them.
+        if event in ("started", "stopped"):
+            self._show_view()

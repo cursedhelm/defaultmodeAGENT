@@ -66,18 +66,11 @@ def hdr(msg):   print(f"\n{_c(C.BOLD + C.WHITE, msg)}")
 # ─────────────────────────────────────────────
 def _python_ok() -> bool:
     v = sys.version_info
-    if v < (3, 10):
-        err(f"Python 3.10+ required (found {v.major}.{v.minor})")
+    if v < (3, 12):
+        err(f"Python 3.12+ required (found {v.major}.{v.minor})")
         return False
     ok(f"Python {v.major}.{v.minor}.{v.micro}")
     return True
-
-
-def _venv_pip() -> Path:
-    """Return path to pip inside the venv."""
-    if _WIN:
-        return VENV_DIR / "Scripts" / "pip.exe"
-    return VENV_DIR / "bin" / "pip"
 
 
 def _venv_python() -> Path:
@@ -126,20 +119,24 @@ def install_requirements() -> bool:
         warn("requirements.txt not found — skipping install")
         return True
 
-    pip = _venv_pip()
-    if not pip.exists():
-        err("pip not found in venv — did venv creation succeed?")
+    python = _venv_python()
+    if not python.exists():
+        err("Python not found in venv — did venv creation succeed?")
         return False
 
     info("Upgrading pip …")
-    subprocess.run(
-        [str(pip), "install", "--quiet", "--upgrade", "pip"],
+    result = subprocess.run(
+        [str(python), "-m", "pip", "install", "--quiet", "--upgrade", "pip"],
         check=False
     )
+    if result.returncode != 0:
+        err("Failed to upgrade pip — check output above")
+        return False
 
     info("Installing requirements.txt (this may take a minute) …")
     result = subprocess.run(
-        [str(pip), "install", "--quiet", "-r", str(REQUIREMENTS)],
+        [str(python), "-m", "pip", "install", "--quiet", "--upgrade",
+         "--upgrade-strategy", "eager", "-r", str(REQUIREMENTS)],
         capture_output=False  # let output stream so user can see progress
     )
     if result.returncode != 0:
@@ -255,13 +252,13 @@ def configure_env() -> bool:
         ("GEMINI_API_KEY",     "Google Gemini API key",           True,  False),
         ("OPENROUTER_API_KEY", "OpenRouter API key (sk-or-…)",    True,  False),
         ("VLLM_API_KEY",       "vLLM API key",                    True,  False),
-        ("OLLAMA_API_BASE",    "Ollama base URL",                 False, True),
+        ("UNSLOTH_API_KEY",    "Unsloth API key (optional locally)", True, False),
+        ("LLAMA_SERVER_API_KEY", "llama-server API key (optional)", True, False),
     ]
 
     for key, label, secret, has_default in service_keys:
         if _need(key):
-            default = "http://localhost:11434" if key == "OLLAMA_API_BASE" else ""
-            val = _prompt(label, secret=secret, default=default)
+            val = _prompt(label, secret=secret)
             if val:
                 updates[key] = val
                 ok(f"{key} set")
@@ -279,10 +276,9 @@ def configure_env() -> bool:
         for bot in bots:
             discord_key = f"DISCORD_TOKEN_{bot}"
             github_key  = f"GITHUB_TOKEN_{bot}"
-            repo_key    = f"GITHUB_REPO_{bot}"
 
-            needs_any = _need(discord_key) or _need(github_key) or _need(repo_key)
-            if not needs_any and not any(k in updates for k in (discord_key, github_key, repo_key)):
+            needs_any = _need(discord_key) or _need(github_key)
+            if not needs_any and not any(k in updates for k in (discord_key, github_key)):
                 ok(f"{bot}: all tokens configured")
                 continue
 
@@ -306,14 +302,6 @@ def configure_env() -> bool:
             else:
                 ok(f"{github_key} already set")
 
-            if _need(repo_key):
-                val = _prompt(f"GitHub repo (e.g. user/repo, optional)", secret=False)
-                if val:
-                    updates[repo_key] = val
-                    ok(f"{repo_key} set")
-            else:
-                ok(f"{repo_key} already set")
-
     # ── Generic fallback token ────────────────────────────────────────
     if _need("DISCORD_TOKEN"):
         hdr("  Generic Fallback Token")
@@ -329,6 +317,7 @@ def configure_env() -> bool:
     else:
         ok(".env is already fully configured")
 
+    info("Configure endpoints and behaviour in agent/bot_config.py; per-agent repositories in TUI Config > Repository.")
     return True
 
 
