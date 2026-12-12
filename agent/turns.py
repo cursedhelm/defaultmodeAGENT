@@ -107,6 +107,8 @@ def identity_for(runtime):
     if identity is not None:
         return identity
     # Host identifier is stable; principal identity need not equal memory ID.
-    platform = 'tui' if str(runtime.agent_id).startswith('tui:') else 'discord'
+    # Namespaced ids ("tui:…", "matrix:…") name their platform; bare ids are legacy Discord.
+    agent_id = str(runtime.agent_id)
+    platform = agent_id.split(':', 1)[0] if ':' in agent_id else 'discord'
     return Identity(str(runtime.agent_id), runtime.agent_name, platform, True,
                     principal_key=f'tui:{runtime.agent_name}' if platform == 'tui' else None)

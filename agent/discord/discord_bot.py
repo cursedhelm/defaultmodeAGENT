@@ -451,7 +451,7 @@ def setup_bot(prompt_path=None, bot_id=None):
                 else:
                     from agent_core import process_message
                     await process_message(normalized, bot._adapter, bot, memory_index,
-                        prompt_formats, system_prompts, github_repo=github_repo)
+                        prompt_formats, system_prompts)
         except (TurnBusy, TimeoutError) as exc:
             await bot._adapter.deliver(Output(str(message.channel.id), str(exc) or 'Interaction timed out', kind='status'))
         except Exception as exc:

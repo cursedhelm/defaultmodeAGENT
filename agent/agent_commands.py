@@ -54,8 +54,9 @@ async def execute_command(runtime, request: CommandRequest) -> CommandResult:
                 raise ValueError('persona intensity must be 0–100')
             runtime.amygdala_response = value
             runtime.update_api_temperature(value / 100)
-            if runtime.dmn_processor:
-                runtime.dmn_processor.set_amygdala_response(value)
+            dmn = getattr(runtime, 'dmn_processor', None)
+            if dmn:
+                dmn.set_amygdala_response(value)
         text = f'Amygdala arousal: {runtime.amygdala_response}%'
     elif name == 'think':
         from api_schema import THINKING_USAGE, describe_thinking
@@ -88,10 +89,11 @@ async def execute_command(runtime, request: CommandRequest) -> CommandResult:
             raise ValueError(f'use {name} [status|start|stop]')
         if action != 'status':
             await runtime.set_background(name, action == 'start')
-        processor = runtime.dmn_processor if name == 'dmn' else runtime.reading_processor
+        processor = getattr(runtime, 'dmn_processor' if name == 'dmn' else 'reading_processor', None)
         text = f"{name}: {'running' if processor and processor.enabled else 'stopped'}"
-        if name == 'reader' and runtime.bookshelf_service:
-            text += '\n' + json.dumps((await runtime.bookshelf_service.status(runtime.reader_id)).model_dump(mode='json'), ensure_ascii=False, indent=2)
+        bookshelf = getattr(runtime, 'bookshelf_service', None)
+        if name == 'reader' and bookshelf:
+            text += '\n' + json.dumps((await bookshelf.status(runtime.reader_id)).model_dump(mode='json'), ensure_ascii=False, indent=2)
     elif name == 'add_memory':
         if not tail.strip():
             raise ValueError('provide memory text')
@@ -148,7 +150,7 @@ async def execute_command(runtime, request: CommandRequest) -> CommandResult:
 
 
 async def _todo(runtime, request, args):
-    service = runtime.todo_service
+    service = getattr(runtime, 'todo_service', None)
     if service is None:
         raise RuntimeError('todo service is disabled')
     context = todo_context(request.agent, request.agent if request.self_action else request.actor,

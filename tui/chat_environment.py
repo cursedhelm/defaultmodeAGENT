@@ -277,7 +277,7 @@ class ChatEnvironment:
                     else:
                         await asyncio.wait_for(process_message(msg=msg, adapter=adapter, runtime=session.runtime,
                             memory_index=session.memory_index, prompt_formats=session.prompt_formats,
-                            system_prompts=session.system_prompts, github_repo=None), timeout)
+                            system_prompts=session.system_prompts), timeout)
                 if adapter.failed:
                     status = "failed"
         except asyncio.CancelledError:

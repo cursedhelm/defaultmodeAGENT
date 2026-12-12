@@ -39,7 +39,8 @@ cleaned up, preventing spike from proving relevance with its own bookkeeping.
 ### Recent channel
 
 Successful foreground responses update a per-agent engagement map. Spike keeps
-recent Discord text channels and DMs, fetches user-authored text, compresses it,
+recent surfaces the agent can still reach (Discord text channels, threads and DMs,
+or local chat rooms it belongs to), fetches user-authored text, compresses it,
 and ranks it with inline BM25-style term coverage plus current theme resonance.
 Only surfaces at or above `match_threshold` are exposed to the decision model.
 The model must select an enumerated channel id and provide the final message via
@@ -47,8 +48,9 @@ The model must select an enumerated channel id and provide the final message via
 
 ### Related-user DM
 
-`spike_message_user` can target the owner of the unresolved memory or a Discord
-member whose exact name is mentioned in it. Bot users and invented ids are not
+`spike_message_user` can target the owner of the unresolved memory or a person
+whose exact name or handle is mentioned in it: a Discord member, or a local room
+participant who shares a room with the agent. Bot users and invented ids are not
 eligible. Outward channel and DM actions share one cooldown and only one
 outward message may execute in an episode.
 
@@ -79,7 +81,7 @@ Each agent stores:
 
 ```text
 cache/<agent>/spike/engagement_log.pkl
-cache/<agent>/spike/spike.sqlite3
+cache/<agent>/spike/dmn.spike.sqlite3
 ```
 
 SQLite stores the source provenance, typed executions, results, grounding
@@ -105,34 +107,41 @@ to the legacy direct outreach method but are not used by the SEEKING dispatcher.
 
 ## Configuration
 
-All fields can also be set per bot through `config_overrides.json`.
+Settings are the `spike` section of `BotConfig` (`SpikeConfig` in
+`agent/bot_config.py`). Change them per agent in TUI **Config** or under
+`"spike"` in `cache/<agent>/config_overrides.json`. They are not read from
+environment variables.
 
-| Environment variable | Default | Meaning |
+| Setting | Default | Meaning |
 |---|---:|---|
-| `SPIKE_ENABLED` | `true` | Enable SEEKING |
-| `SPIKE_DATABASE` | `spike.sqlite3` | Per-agent action/outbox database |
-| `SPIKE_CONTEXT_MESSAGES` | `50` | Initial surface history window |
-| `SPIKE_MAX_EXPANSION` | `150` | Maximum prefetched messages |
-| `SPIKE_EXPANSION_STEP` | `25` | Context expansion step |
-| `SPIKE_MATCH_THRESHOLD` | `0.35` | Minimum eligible surface score |
-| `SPIKE_COMPRESSION_RATIO` | `0.6` | Chronpression ratio |
-| `SPIKE_COOLDOWN_SECONDS` | `120` | Shared outward-message cooldown |
-| `SPIKE_MAX_SURFACES` | `8` | Recent surfaces considered |
-| `SPIKE_RECENCY_HOURS` | `512` | Engagement eligibility window |
-| `SPIKE_MEMORY_K` | `12` | Scoped memory-search candidates |
-| `SPIKE_MEMORY_TRUNCATION` | `512` | Tokens shown per memory result |
-| `SPIKE_THEME_WEIGHT` | `0.3` | Theme component of surface score |
-| `SPIKE_MAX_TOOL_ACTIONS` | `3` | Tool calls allowed per episode |
-| `SPIKE_MAX_ATTEMPTS_PER_MEMORY` | `1` | Completed SEEKING episodes allowed for one source trace |
-| `SPIKE_DECISION_TEMPERATURE` | `0.5` | Action-selection temperature |
-| `SPIKE_ALLOW_CHANNELS` | `true` | Expose eligible recent channels |
-| `SPIKE_ALLOW_DMS` | `true` | Expose related-user DM action |
-| `SPIKE_ALLOW_TOOLS` | `true` | Expose agent todo/bookshelf tools |
-| `SPIKE_ALLOW_MEMORY_SEARCH` | `true` | Expose scoped generated-query search |
-| `SPIKE_RELEASE_ON_SILENCE` | `true` | Retire source after chosen silence |
+| `enabled` | `true` | Enable SEEKING at startup |
+| `database_filename` | `dmn.spike.sqlite3` | Per-agent action/outbox database |
+| `context_n` | `50` | Initial surface history window |
+| `max_expansion` | `150` | Maximum prefetched messages |
+| `expansion_step` | `25` | Context expansion step when surfaces tie |
+| `match_threshold` | `0.35` | Minimum eligible surface score |
+| `compression_ratio` | `0.6` | Chronpression ratio for surface context |
+| `cooldown_seconds` | `120` | Shared outward-message cooldown |
+| `max_surfaces` | `8` | Recent surfaces considered |
+| `recency_window_hours` | `512` | Engagement eligibility window |
+| `memory_k` | `12` | Scoped memory-search candidates |
+| `memory_truncation` | `512` | Tokens shown per memory result |
+| `theme_weight` | `0.3` | Theme component of surface score |
+| `max_tool_actions` | `3` | Tool calls allowed per episode |
+| `max_attempts_per_memory` | `1` | Completed SEEKING episodes allowed for one source trace |
+| `decision_temperature` | `0.5` | Action-selection temperature |
+| `allow_channel_outreach` | `true` | Expose eligible recent channels |
+| `allow_direct_messages` | `true` | Expose related-user DM action |
+| `allow_agent_tools` | `true` | Expose agent todo/bookshelf tools |
+| `allow_memory_search` | `true` | Expose scoped generated-query search |
+| `release_on_silence` | `true` | Retire source after chosen silence |
 
 ## Runtime controls
 
-`!spike status`, `/spike status`, `!spike on`, and `!spike off` inspect or
-toggle the processor. Status includes recent surfaces, outward cooldown, and
-the most recently persisted action.
+`spike [status|on|off]` (`!spike` on Discord, `/spike` in local rooms and the
+CLI) reports or toggles whether SEEKING runs. Status reports on or off only. For
+recent surfaces and past actions, read the `spike_*` events in the Logs tab or
+the SQLite database above. The command is admin-only by default. On Discord the
+processor is always created and `spike.enabled` is only its starting state. Local
+rooms and the CLI create it only when `spike.enabled` is true, so there the
+command reports an error otherwise.

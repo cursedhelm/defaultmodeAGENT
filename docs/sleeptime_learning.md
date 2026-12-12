@@ -63,7 +63,11 @@ The working assumption is that **forgetting marks redundancy, not
 error.** In practice, that shapes the design in four ways:
 
 - **Content stays in the index.** The model is not trained to recall frayed
-  memories; it learns which *kind* of reflection survives.
+  memories; it learns which *kind* of reflection survives. This describes the
+  default *novelty* mode. The optional *bake* mode (`sleep.training_mode = bake`)
+  deliberately does replay live memories into the weights. It is consolidation in
+  the usual sense, run alongside this signal, not instead of it. See
+  [memory baking](sleeptime.md#memory-baking-training_mode--bake).
 - **The preference is selectionist.** Nothing tells the model what is true or
   good. The agent's own memory dynamics, running over its own experience, decide
   what persists, and training follows that selection. It is closer to habituation
@@ -169,7 +173,7 @@ any outside model:
   particular composition over a lump of its own vocabulary: denoising, read the
   way diffusion is, toward novelty.
 
-The idea is the user's own; no paper tests it. Two side effects of the
+The idea is the author's own; no paper tests it. Two side effects of the
 construction are worth knowing. The shadow index holds nearly every common word,
 so live-minus-shadow noise is the vocabulary's rare long tail. And noise pairs are
 trivially easy for the model, so they mainly shape confidence rather than
